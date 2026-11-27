@@ -421,6 +421,10 @@ static void poll_into(CPU *c, uint32_t guest, int *got) {
     if (*got) { log_input_event(&event); rt_sdl_event_to_guest(c, &event, guest, 1); }
 }
 
+// SDL_SetRelativeMouseMode calls passed on to SDL (for the tests).
+static unsigned relative_mode_calls;
+unsigned rt_sdl_relative_mode_calls(void) { return relative_mode_calls; }
+
 static int sdl_input_shim(CPU *c, const char *name) {
     if (strncmp(name, "SDL_", 4)) return 0;
     const char *n = name + 4;
@@ -489,7 +493,13 @@ static int sdl_input_shim(CPU *c, const char *name) {
         if (py) W32(py, (uint32_t)(y * rt_sdl_window_scale()));
     } else if (!strcmp(n, "SetRelativeMouseMode")) {
         rt_mouse_note_relative(rt_arg32(c, 0) != 0);   // gardé de côté tant qu'un greffon tient la souris
-        c->eax = rt_mouse_released() ? 0 : (uint32_t)SDL_SetRelativeMouseMode(rt_arg32(c, 0) ? SDL_TRUE : SDL_FALSE);
+        SDL_bool on = rt_arg32(c, 0) ? SDL_TRUE : SDL_FALSE;
+        // Like SDL2, ignore a disable that changes nothing: sdl2-compat would pass
+        // it to SDL3, which then stops emulating the game's centre warps for the
+        // rest of the session and breaks m_rawinput 0 (issue #38). Enables always
+        // go through: sdl2-compat only applies them to existing windows.
+        if (rt_mouse_released() || (!on && !SDL_GetRelativeMouseMode())) c->eax = 0;
+        else { ++relative_mode_calls; c->eax = (uint32_t)SDL_SetRelativeMouseMode(on); }
         static int last_relative = -1;
         if (rt_input_logging() && (int)rt_arg32(c, 0) != last_relative)
             fprintf(stderr, "[input] %u relative mouse mode %u\n", SDL_GetTicks(), rt_arg32(c, 0));

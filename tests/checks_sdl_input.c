@@ -328,3 +328,29 @@ RT_CHECK(sdl_input_haptic_rumble_stop_null) {
     assert((int32_t)call(c, "SDL_HapticRumbleStop", none, 1) == -1);
     assert(*SDL_GetError());
 }
+
+// SDL_SetRelativeMouseMode(0) while already off isn't passed on, as in SDL2;
+// real changes and repeated enables (for new windows) are.
+unsigned rt_sdl_relative_mode_calls(void);
+RT_CHECK(sdl_input_relative_mode_skips_unchanged) {
+    CPU cpu, *c = &cpu; rt_cpu_reset(c);
+    uint32_t off = 0, on = 1;
+    int was_on = SDL_GetRelativeMouseMode();
+    if (was_on) SDL_SetRelativeMouseMode(SDL_FALSE);
+    unsigned calls = rt_sdl_relative_mode_calls();
+    call(c, "SDL_SetRelativeMouseMode", &off, 1);
+    call(c, "SDL_SetRelativeMouseMode", &off, 1);
+    assert(rt_sdl_relative_mode_calls() == calls);
+    call(c, "SDL_SetRelativeMouseMode", &on, 1);
+    assert(rt_sdl_relative_mode_calls() == calls + 1);
+    if (SDL_GetRelativeMouseMode()) {   // SDL may refuse it without video
+        call(c, "SDL_SetRelativeMouseMode", &on, 1);
+        assert(rt_sdl_relative_mode_calls() == calls + 2);
+        call(c, "SDL_SetRelativeMouseMode", &off, 1);
+        assert(rt_sdl_relative_mode_calls() == calls + 3);
+        calls += 3;
+    } else calls += 1;
+    call(c, "SDL_SetRelativeMouseMode", &off, 1);
+    assert(rt_sdl_relative_mode_calls() == calls);
+    if (was_on) SDL_SetRelativeMouseMode(SDL_TRUE);
+}
