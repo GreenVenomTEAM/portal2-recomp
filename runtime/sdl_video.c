@@ -647,6 +647,10 @@ static int sdl_video(CPU *c, const char *name) {
         // Lu par SDL3 avant l'enregistrement de NSApp ; une valeur déjà posée par
         // le joueur dans l'environnement est gardée.
         if (flags & SDL_INIT_VIDEO) setenv("SDL_MAC_PRESS_AND_HOLD", "0", 0);
+        // The game raises its window every frame while mouselooking, and SDL3
+        // activates the app on each raise: Cmd-Tab couldn't leave a windowed
+        // game. A value the player set is kept.
+        if (flags & SDL_INIT_VIDEO) setenv("SDL_WINDOW_ACTIVATE_WHEN_RAISED", "0", 0);
 #endif
         r = (uint32_t)(!strcmp(n, "Init") ? SDL_Init(flags) : SDL_InitSubSystem(flags));
     } else if (!strcmp(n, "QuitSubSystem")) SDL_QuitSubSystem(rt_arg32(c, 0));
