@@ -25,6 +25,17 @@ int rt_sdl_window_scale(void);
 void rt_sdl_force_scales(int display, int window);
 // Encoche : hauteur d'écran annoncée au jeu (celle que reçoit une fenêtre plein écran).
 int rt_sdl_notch_height(int height, int frame_h, int visible_top, double safe_top);
+// Synthetic focus clicks from window switchers and window managers (AltTab,
+// yabai...): mouse-downs with a clickCount of 0, passed to AppKit without SDL
+// (macOS). Buttons SDL still sees pressed by one are hidden from the game until
+// released (sdl_video.c).
+int rt_sdl_synthetic_focus_click(unsigned long type, long clicks);
+int rt_sdl_filter_synthetic_clicks(void *app_class);
+void rt_sdl_note_synthetic_click(uint32_t pressed);
+uint32_t rt_sdl_synthetic_buttons(void);
+union SDL_Event;
+int rt_sdl_from_synthetic_click(const union SDL_Event *e);
+void rt_sdl_synthetic_click_consumed(const union SDL_Event *e);
 // Rampe gamma (768 entrées : rouge, vert, bleu) sur l'écran d'une SDL_Window*
 // hôte ; 0 si appliquée (rampe gamma Direct3D 9 d'un appareil fenêtré).
 int rt_sdl_window_gamma(void *window, const uint16_t *ramp);
