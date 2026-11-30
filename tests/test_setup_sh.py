@@ -275,9 +275,11 @@ class GameDetectionTests(unittest.TestCase):
         self.assert_builds(result, 'hl2')
         self.assertIn('warning:', result.stderr)
         self.assertIn('Episode One and Episode Two will not start', result.stderr)
-        self.touch(game / 'episodic/x')   # one of the two is not enough
+        self.assertIn(f'./setup.sh --game hl2 "{game}"', result.stderr)   # a saved depot_221 would win otherwise
+        # Empty folders or one episode alone are not enough.
+        self.touch(game / 'episodic/ep1_pak_dir.vpk', game / 'ep2/x')
         self.assertIn('will not start', self.detect('--game', 'hl2').stderr)
-        self.touch(game / 'ep2/x')
+        self.touch(game / 'ep2/ep2_pak_dir.vpk')
         result = self.detect('--game', 'hl2')
         self.assert_builds(result, 'hl2')
         self.assertNotIn('will not start', result.stderr)

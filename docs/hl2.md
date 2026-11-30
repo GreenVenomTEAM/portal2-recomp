@@ -24,7 +24,10 @@ Half-Life 2's game data, and its Linux binaries (two separate downloads):
    only: Episode One and Episode Two (`episodic/`, `ep2/`) come from other
    depots, which Steam adds when it installs the game. Without them
    `setup.sh` warns, and the episodes close when started from the menu
-   ([#59](https://github.com/kanapitsas/source-recomp/issues/59)).
+   ([#59](https://github.com/kanapitsas/source-recomp/issues/59)). If you
+   built from `depot_221` first, pass the Steam folder to `setup.sh` (or pick
+   it in the installer) after installing: the folder of the last build is
+   remembered and comes first.
 2. Open the Steam console (`open steam://open/console`) and type
    `download_depot 220 224` (about 320 MB). Wait for "Depot download
    complete".

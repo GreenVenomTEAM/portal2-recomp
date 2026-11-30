@@ -273,10 +273,13 @@ check_game() {  # game id -> dies unless FOUND_GAME and FOUND_LINUX are that gam
   Only the current Steam version (20th anniversary update, with hl2_complete/) is supported."
         # Le dépôt 221 n'a ni episodic/ ni ep2/ (dépôts 380, 389 et 420 d'autres
         # applications, que Steam installe avec le jeu) : le jeu principal se
-        # construit et se joue, les épisodes quittent au lancement.
-        [ -d "$FOUND_GAME/episodic" ] && [ -d "$FOUND_GAME/ep2" ] \
-            || warn "$FOUND_GAME has no episodic/ or ep2/: Episode One and Episode Two will not start
-  (download_depot 220 221 fetches the main game and Lost Coast only). Install Half-Life 2 with Steam to get them."
+        # construit et se joue, les épisodes quittent au lancement. Le dossier
+        # est nommé dans le message : un game_root déjà enregistré (le dépôt)
+        # passe avant l'installation Steam à la relance.
+        [ -f "$FOUND_GAME/episodic/ep1_pak_dir.vpk" ] && [ -f "$FOUND_GAME/ep2/ep2_pak_dir.vpk" ] \
+            || warn "$FOUND_GAME has no episodic/ep1_pak_dir.vpk or ep2/ep2_pak_dir.vpk: Episode One and Episode Two will not start
+  (download_depot 220 221 fetches the main game and Lost Coast only). To get them, install Half-Life 2 with Steam,
+  then run setup again with that folder: ./setup.sh --game hl2 \"$STEAM_SUPPORT/steamapps/common/Half-Life 2\""
         [ -n "$FOUND_LINUX" ] || die "Half-Life 2's Linux binaries not found. Fetch them with your Steam account:
   open steam://open/console, type: download_depot 220 224   (about 320 MB), wait for
   'Depot download complete', then re-run (or pass that folder as the second argument)."
