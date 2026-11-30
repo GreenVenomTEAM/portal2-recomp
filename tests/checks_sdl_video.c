@@ -99,6 +99,24 @@ RT_CHECK(sdl_video_disables_mac_press_and_hold) {
     else unsetenv("SDL_MAC_PRESS_AND_HOLD");
 }
 
+// The game's per-frame SDL_RaiseWindow must not activate the app, and a
+// player's value is kept.
+RT_CHECK(sdl_video_raise_does_not_activate) {
+    const char *name = "SDL_WINDOW_ACTIVATE_WHEN_RAISED";
+    char *saved = getenv(name) ? strdup(getenv(name)) : NULL;
+    unsetenv(name);
+    start_dummy_video();
+    assert(getenv(name) && !strcmp(getenv(name), "0"));
+    assert(SDL_GetHint(name) && !strcmp(SDL_GetHint(name), "0"));   // seen by SDL, not just set
+    stop_video();
+    setenv(name, "1", 1);
+    start_dummy_video();
+    assert(!strcmp(getenv(name), "1"));
+    stop_video();
+    if (saved) { setenv(name, saved, 1); free(saved); }
+    else unsetenv(name);
+}
+
 RT_CHECK(sdl_video_window_lifecycle) {
     int dummy = start_dummy_video();
     uint32_t window = call("SDL_CreateWindow", 6, put_string(DATA, "Portal 2"), SDL_WINDOWPOS_UNDEFINED,
