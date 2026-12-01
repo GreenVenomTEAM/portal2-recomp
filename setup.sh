@@ -266,10 +266,20 @@ check_game() {  # game id -> dies unless FOUND_GAME and FOUND_LINUX are that gam
         [ -n "$FOUND_GAME" ] || die "Half-Life 2 data not found. Install it with Steam (the current version, with hl2_complete/),
   pass the game folder (the one with hl2/, hl2_complete/ and platform/), or fetch it:
   open steam://open/console, type: download_depot 220 221, wait for
-  'Depot download complete', then re-run."
+  'Depot download complete', then re-run. That depot has the main game and
+  Lost Coast only: Episode One and Episode Two need the Steam install."
         [ -f "$FOUND_GAME/hl2/hl2_pak_dir.vpk" ] && [ -f "$FOUND_GAME/hl2_complete/gameinfo.txt" ] && [ -d "$FOUND_GAME/platform" ] \
             || die "$FOUND_GAME does not look like Half-Life 2 (no hl2/hl2_pak_dir.vpk, hl2_complete/gameinfo.txt or platform/).
   Only the current Steam version (20th anniversary update, with hl2_complete/) is supported."
+        # Le dépôt 221 n'a ni episodic/ ni ep2/ (dépôts 380, 389 et 420 d'autres
+        # applications, que Steam installe avec le jeu) : le jeu principal se
+        # construit et se joue, les épisodes quittent au lancement. Le dossier
+        # est nommé dans le message : un game_root déjà enregistré (le dépôt)
+        # passe avant l'installation Steam à la relance.
+        [ -f "$FOUND_GAME/episodic/ep1_pak_dir.vpk" ] && [ -f "$FOUND_GAME/ep2/ep2_pak_dir.vpk" ] \
+            || warn "$FOUND_GAME has no episodic/ep1_pak_dir.vpk or ep2/ep2_pak_dir.vpk: Episode One and Episode Two will not start
+  (download_depot 220 221 fetches the main game and Lost Coast only). To get them, install Half-Life 2 with Steam,
+  then run setup again with that folder: ./setup.sh --game hl2 \"$STEAM_SUPPORT/steamapps/common/Half-Life 2\""
         [ -n "$FOUND_LINUX" ] || die "Half-Life 2's Linux binaries not found. Fetch them with your Steam account:
   open steam://open/console, type: download_depot 220 224   (about 320 MB), wait for
   'Depot download complete', then re-run (or pass that folder as the second argument)."

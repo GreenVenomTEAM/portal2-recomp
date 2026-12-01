@@ -268,11 +268,28 @@ class GameDetectionTests(unittest.TestCase):
         self.assert_builds(result, 'hl2')
         self.assertIn(f'game data:      {installed}', result.stdout)
 
+    def test_hl2_without_the_episodes_builds_with_a_warning(self):
+        # download_depot 220 221 has no episodic/ or ep2/ (issue #59).
+        game = self.install_hl2()
+        result = self.detect('--game', 'hl2')
+        self.assert_builds(result, 'hl2')
+        self.assertIn('warning:', result.stderr)
+        self.assertIn('Episode One and Episode Two will not start', result.stderr)
+        self.assertIn(f'./setup.sh --game hl2 "{game}"', result.stderr)   # a saved depot_221 would win otherwise
+        # Empty folders or one episode alone are not enough.
+        self.touch(game / 'episodic/ep1_pak_dir.vpk', game / 'ep2/x')
+        self.assertIn('will not start', self.detect('--game', 'hl2').stderr)
+        self.touch(game / 'ep2/ep2_pak_dir.vpk')
+        result = self.detect('--game', 'hl2')
+        self.assert_builds(result, 'hl2')
+        self.assertNotIn('will not start', result.stderr)
+
     def test_missing_hl2_data_explains_the_data_download(self):
         result = self.detect('--game', 'hl2')
         self.assertEqual(result.returncode, 1)
         self.assertIn('download_depot 220 221', result.stderr)
         self.assertIn('Depot download complete', result.stderr)
+        self.assertIn('Episode One and Episode Two need the Steam install', result.stderr)
 
     def test_adding_a_game_to_a_configured_checkout(self):
         # No refusal any more: a Portal 2 checkout takes Half-Life 2 beside it.
