@@ -20,7 +20,12 @@ Portal's game data and its Linux binaries (two separate downloads):
 1. Install Portal with Steam (the version with `portal/` and `platform/`), or
    open the Steam console (`open steam://open/console`) and type
    `download_depot 400 401` to download its game data. Wait for "Depot
-   download complete".
+   download complete". Your saves and progress from Steam Cloud need the
+   Steam install: Steam syncs them into the folder of the game it installed,
+   which the app reads, and a `depot_401` folder has none. If you built from
+   `depot_401` first, install Portal with Steam, then pass that folder to
+   `setup.sh` (or pick it in the installer): run again without a path, it
+   keeps the folder it used before.
 2. Open the Steam console and type `download_depot 400 404` (about 150 MB).
    Wait for "Depot download complete". The June 2013 Linux build (a 5 KB
    `hl2_linux`, `bin/shaderapidx9.so`, no `bin/shaderapivk.so`) is **not**

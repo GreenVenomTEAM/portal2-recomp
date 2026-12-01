@@ -174,7 +174,9 @@ Terminal instead of the installer, iPhone, and the details:
   Wait for “Depot download complete” for each download.
 - And/or Portal on Steam:
   - the game data (the one with `portal/` and `platform/`): install it
-    with Steam, or use `download_depot 400 401` in the Steam console;
+    with Steam, or use `download_depot 400 401` in the Steam console (a
+    depot folder has no Steam Cloud saves: your progress from Steam needs
+    the Steam install);
   - the Linux binaries: `download_depot 400 404` (about 150 MB).
 - Optional: Rust 1.99 or newer from [rustup](https://rustup.rs) builds the
   Metal renderer from source instead of using the prebuilt one; the iPhone
@@ -348,7 +350,8 @@ the Source 2013 build) into a native Mac and iPhone app. **You must own
 Portal**; as for Portal 2, nothing from Valve is in this repository.
 
 Install Portal with Steam, or fetch its game data from the Steam console with
-`download_depot 400 401`. Also fetch its Linux binaries with
+`download_depot 400 401` (without your Steam Cloud progress, see
+[docs/portal1.md](docs/portal1.md#install)). Also fetch its Linux binaries with
 `download_depot 400 404` (about 150 MB). Wait for “Depot download complete”
 for each download. Then tick it in the installer, or run `./setup.sh` (or
 `./setup.sh --game portal1`) in the same checkout as Portal 2: each game has
