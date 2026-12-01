@@ -215,8 +215,8 @@ buttons as in landscape.
   - back-tap side: rotation about the screen's vertical axis (x in landscape, y in portrait),
     the push along the horizontal one for edge taps, and the in-plane rotation; the light-tap
     (gyroscope) path looks at the same vertical axis;
-  - gyro: yaw follows the real vertical (the only use of gravity) and pitch is the rotation
-    about the horizontal axis;
+  - gyro: yaw follows the real vertical (the only use of gravity; the screen's vertical axis
+    when lying on the side) and pitch is the rotation about the horizontal axis;
   - the physical sign gives the opposite portal on a Duo (model `iPhone19,4`, logged at startup
     as `[ios] modèle …`), so the app mirrors left and right by itself
     (`rt_backtap_params.mirror`, set in `backtap_ios.m`; other iPhones are unchanged). It is
@@ -361,7 +361,10 @@ large turns, the wrists for aiming (`runtime/ios/gyro_aim.c`, tested by
 `tests/checks_gyro_aim.c`; CoreMotion in `touch_controls.m`). Yaw follows the
 real vertical, so turning on the spot turns the view however the phone is
 tilted; pitch follows the screen's horizontal axis (top of the screen toward
-you: look up). Rotations slower than `P2_GYRO_TIGHTEN` (0.05 rad/s) are damped
+you: look up). Lying on your side, the real vertical lines up with that
+horizontal axis, so yaw moves to the screen's vertical axis instead (gradually,
+between 37° and 60° of roll); otherwise an up/down motion would aim diagonally.
+Rotations slower than `P2_GYRO_TIGHTEN` (0.05 rad/s) are damped
 in proportion, so a phone held still does not drift. At Normal speed the camera
 turns 1.5 times the phone's rotation at the game's default mouse sensitivity
 (3); the game's `sensitivity` scales it like the mouse. The sensors stop after

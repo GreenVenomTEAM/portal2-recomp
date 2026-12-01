@@ -40,8 +40,19 @@ int rt_gyro_delta(const rt_gyro_params *p, const double w[3], const double g[3],
     // Verticale réelle vers le haut, et axe horizontal de l'écran vers la droite (y en paysage gauche,
     // -y en paysage droit, x en portrait).
     double up[3] = {-gv[0] / norm, -gv[1] / norm, -gv[2] / norm};
-    double yaw = wv[0] * up[0] + wv[1] * up[1] + wv[2] * up[2];   // > 0 : on tourne vers la gauche
     double pitch = orient == RT_BACKTAP_PORTRAIT ? wv[0] : orient * wv[1];   // > 0 : haut de l'écran vers soi
+    // Couché sur le côté, la verticale réelle se confond avec l'axe horizontal de l'écran : le lacet
+    // doublerait le tangage (un geste haut/bas vise en diagonale) et un geste gauche/droite ne ferait
+    // rien. « across » est la part de la verticale hors de cet axe : 1 téléphone tenu droit ou à plat,
+    // 0 couché sur le côté. Au-dessus de 0,8 (moins de 37° de travers) rien ne change ; sous 0,5 (plus
+    // de 60°) le lacet tourne autour du haut de l'écran (-x en paysage gauche, +x en paysage droit, y en
+    // portrait) ; entre les deux, passage progressif.
+    double along = orient == RT_BACKTAP_PORTRAIT ? up[0] : orient * up[1];
+    double across = sqrt(fmax(0, 1 - along * along));
+    double k = fmin(1, fmax(0, (across - 0.5) / 0.3));
+    k = k * k * (3 - 2 * k);
+    double local = orient == RT_BACKTAP_PORTRAIT ? wv[1] : -orient * wv[0];
+    double yaw = k * (wv[0] * up[0] + wv[1] * up[1] + wv[2] * up[2]) + (1 - k) * local;   // > 0 : vers la gauche
     yaw = tightened(yaw, p->tighten);
     pitch = tightened(pitch, p->tighten);
     out[0] = -yaw * dt * p->counts_per_rad;
