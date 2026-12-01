@@ -28,5 +28,7 @@ int rt_gyro_enabled(int on_by_default);
 // Lacet autour de la verticale réelle (« player space ») : tourner sur soi
 // tourne la caméra quelle que soit l'inclinaison du téléphone. Tangage autour
 // de l'axe horizontal de l'écran : haut de l'écran vers soi, la caméra monte.
+// Couché sur le côté (verticale réelle le long de cet axe), le lacet passe
+// sur l'axe vertical de l'écran.
 int rt_gyro_delta(const rt_gyro_params *p, const double w[3], const double g[3], int orient, double dt,
                   double out[2]);

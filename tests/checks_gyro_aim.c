@@ -133,3 +133,34 @@ RT_CHECK(gyro_settings_from_environment) {
     assert(fabs(p.counts_per_rad - 2 * RT_GYRO_COUNTS_PER_RAD) < 1e-6 && p.tighten == 0);
     unsetenv("P2_GYRO"); unsetenv("P2_GYRO_SPEED"); unsetenv("P2_GYRO_TIGHTEN");
 }
+
+// Couché sur le côté, le jeu reste en paysage et la gravité tire le long de l'axe horizontal de l'écran :
+// la verticale réelle se confond avec l'axe du tangage. Le lacet passe alors sur l'axe vertical de
+// l'écran, sinon un geste haut/bas vise en diagonale et un geste gauche/droite ne fait rien.
+RT_CHECK(gyro_lying_on_the_side_keeps_yaw_and_pitch_apart) {
+    double out[2];
+    for (int orient = -1; orient <= 1; orient += 2)
+        for (int side = -1; side <= 1; side += 2) {
+            const double g[3] = {0.1, 0.95 * side, -0.25};   // sur un côté ou l'autre, un peu de travers
+            gyro_turn(orient, g, (double[3]){0, orient, 0}, out);    // haut de l'écran vers soi
+            assert(fabs(out[0]) < 1e-9 && fabs(out[1] + 10) < 1e-9);
+            gyro_turn(orient, g, (double[3]){-orient, 0, 0}, out);   // vers la gauche, autour du haut de l'écran
+            assert(fabs(out[0] + 10) < 1e-9 && fabs(out[1]) < 1e-9);
+        }
+    // Portrait, couché sur le côté : la gravité tire selon x, le haut de l'écran reste +y.
+    for (int side = -1; side <= 1; side += 2) {
+        const double g[3] = {0.95 * side, 0.1, -0.25};
+        gyro_turn(RT_BACKTAP_PORTRAIT, g, (double[3]){1, 0, 0}, out);
+        assert(fabs(out[0]) < 1e-9 && fabs(out[1] + 10) < 1e-9);
+        gyro_turn(RT_BACKTAP_PORTRAIT, g, (double[3]){0, 1, 0}, out);
+        assert(fabs(out[0] + 10) < 1e-9 && fabs(out[1]) < 1e-9);
+    }
+}
+
+// Tenu un peu de travers (jusqu'à une trentaine de degrés), rien ne change : lacet autour de la verticale réelle.
+RT_CHECK(gyro_slightly_rolled_still_yaws_around_true_vertical) {
+    double out[2], c = cos(0.5), s = sin(0.5);   // 0,5 rad de roulis en paysage gauche
+    const double g[3] = {c, s, 0};
+    gyro_turn(1, g, (double[3]){-c, -s, 0}, out);   // 1 rad/s autour de la verticale réelle
+    assert(fabs(out[0] + 10) < 1e-9);
+}
