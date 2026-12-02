@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -449,6 +450,7 @@ typedef struct {
     const void *host, *parent, *identity;
     uint32_t proxy, children, canon;
     uint8_t shared;
+    uint8_t releasing;   // ABI amont : Release en cours sur un autre thread, verrou invité relâché
 } Entry;
 #define TOMBSTONE ((const void *)1)
 static Entry *entries;
@@ -546,10 +548,25 @@ static unsigned concrete(CPU *c, void *host, unsigned iface) {
     return (unsigned)result;
 }
 
+// ABI amont : un autre thread est dans le Release de cet objet, verrou invité
+// relâché. S'il rend 0, la bibliothèque a pu redonner cette adresse à l'objet
+// que l'appelant reçoit ; l'ancien mandataire ne doit pas lui être rendu.
+// Attente (verrou relâché) que ce Release ait retiré son mandataire.
+static Entry *find_settled(const void *host) {
+    Entry *e = find(host);
+    while (e && e->releasing) {
+        unsigned saved = rt_guest_suspend();
+        sched_yield();
+        rt_guest_resume(saved);
+        e = find(host);
+    }
+    return e;
+}
+
 uint32_t d3d9_proxy(CPU *c, void *host, unsigned iface) {
     if (!host) return 0;
     if (iface >= D3D9_INTERFACE_COUNT) rt_trapf(c, "D3D9 bridge: bad interface id %u", iface);
-    Entry *e = find(host);
+    Entry *e = find_settled(host);
     // Mandataire existant d'un type compatible : même identité pour le jeu.
     // Sinon (adresse hôte réutilisée par un objet d'un autre type après la
     // destruction d'un conteneur), un nouveau mandataire remplace l'ancien.
@@ -557,7 +574,7 @@ uint32_t d3d9_proxy(CPU *c, void *host, unsigned iface) {
     unsigned type = concrete(c, host, iface);
     // concrete peut avoir relâché le verrou invité (GetType, ABI amont) : un
     // autre thread a pu créer ce mandataire, et e n'est plus sûr.
-    e = find(host);
+    e = find_settled(host);
     if (e && e->proxy && proxy_accepts(tag_of(e->proxy), rt_d3d9_interfaces[iface].derived)) return e->proxy;
     uint32_t table = vtable(c, type), proxy = rt_alloc(D3D9_PROXY_SIZE);
     if (!proxy) rt_trapf(c, "D3D9 bridge: guest proxy allocation failed");
@@ -591,6 +608,7 @@ static void retire_group(Entry *e) {
     uint32_t proxy = e->proxy, children = e->children;
     unlink_entry(e);
     retire(proxy);
+    d3d9_lock_forget((void *)host);   // alias de Lock encore tenus (ABI amont)
     for (size_t i = 0; children && i < capacity; ++i)
         if (entries[i].parent == host && entries[i].host != TOMBSTONE) {
             entries[i].parent = NULL;
@@ -753,19 +771,22 @@ void d3d9_user_memory_check(CPU *c, void *slot, uint32_t width, uint32_t height,
 // OpenGL). L'appareil est donc créé fenêtré dans la vue, et le jeu relit
 // Windowed = FALSE et sa fréquence (sous le verrou invité ; Source n'a qu'une
 // chaîne d'échange).
-static struct { int active; uint32_t refresh; } fullscreen_asked;
+typedef struct { int active; uint32_t refresh; } FullscreenAsked;
+static FullscreenAsked fullscreen_asked;              // dernier appel réussi (GetPresentParameters)
+static _Thread_local FullscreenAsked fullscreen_call;   // appel en cours sur ce thread (params_in → params_out)
+static _Thread_local int fullscreen_call_pending;
 void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *h, int input) {
     if (!guest) return NULL;
     memset(h, 0, sizeof(*h));
-    if (!input) { rt_write_span(c, guest, PP_SIZE); return h; }
+    if (!input) { fullscreen_call_pending = 0; rt_write_span(c, guest, PP_SIZE); return h; }
     rt_write_span(c, guest, PP_SIZE);   // CreateDevice/Reset y réécrivent les valeurs effectives
     uint32_t *before = &h->BackBufferWidth, *after = &h->Windowed;
     for (unsigned i = 0; i < 7; ++i) before[i] = R32(guest + 4 * i);
     h->hDeviceWindow = d3d9_hwnd(c, R32(guest + PP_HWND));
     for (unsigned i = 0; i < 6; ++i) after[i] = R32(guest + PP_WINDOWED + 4 * i);
     if (library_abi == RT_D3D9_ABI_UPSTREAM) {
-        fullscreen_asked.active = !h->Windowed;
-        fullscreen_asked.refresh = h->FullScreen_RefreshRateInHz;
+        fullscreen_call = (FullscreenAsked){!h->Windowed, h->FullScreen_RefreshRateInHz};
+        fullscreen_call_pending = 1;   // publié par d3d9_params_out si l'appel réussit
         if (!h->Windowed) {
             static int logged;
             if (!logged) { logged = 1; fprintf(stderr, "d3d9: fullscreen device created windowed (the window is fullscreen through SDL)\n"); }
@@ -780,6 +801,10 @@ void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *given) {
     rt_write_span(c, guest, PP_SIZE);
     D3d9HostParams copy;
     const D3d9HostParams *h = given;
+    if (library_abi == RT_D3D9_ABI_UPSTREAM && fullscreen_call_pending) {
+        fullscreen_asked = fullscreen_call;
+        fullscreen_call_pending = 0;
+    }
     if (library_abi == RT_D3D9_ABI_UPSTREAM && fullscreen_asked.active && given->Windowed) {
         copy = *given;
         copy.Windowed = 0;
@@ -976,8 +1001,12 @@ void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a) {
 
 void d3d9_manual_IUnknown_Release(CPU *c, void *self, uint32_t a) {
     uint32_t proxy = R32(a - 4);
+    Entry *e = rt_d3d9_unlocked_calls ? find(self) : NULL;
+    int marked = e && e->proxy == proxy && e->releasing < UINT8_MAX;
+    if (marked) ++e->releasing;
     uint32_t count = host_release(self);
-    if (!count) { drop(proxy); d3d9_lock_forget(self); }
+    if (marked && (e = find(self)) && e->releasing) --e->releasing;   // e déplacé si la table a grandi
+    if (!count) drop(proxy);   // alias de Lock rendus avec le groupe (retire_group)
     c->eax = count;
 }
 
@@ -1094,8 +1123,8 @@ void rt_d3d9_draw_overlay(void *dev) {   // aussi appelé par tests/checks_d3d9.
     DEV_CALL(GetRS, dev, s_get_rs, RS_COLORWRITE, &mask);
     DEV_CALL(RT, dev, s_set_rt, 0, back);                // remet la zone d'affichage au tampon entier
     DEV_CALL(VP, dev, s_get_vp, &full);
-    static FpsRect rects[FPS_OVERLAY_MAX_RECTS];
-    static D3d9Rect boxes[FPS_OVERLAY_MAX_RECTS];
+    FpsRect rects[FPS_OVERLAY_MAX_RECTS];   // sur la pile (16 Kio) : Present sans verrou invité (ABI amont)
+    D3d9Rect boxes[FPS_OVERLAY_MAX_RECTS];
     int n = fps_overlay_text_rects("Metal", (int)full.Height, rects, FPS_OVERLAY_MAX_RECTS);
     if (n) {
         DEV_CALL(SetRS, dev, s_set_rs, RS_SCISSOR, 0);

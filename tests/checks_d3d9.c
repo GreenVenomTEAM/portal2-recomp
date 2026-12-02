@@ -1504,3 +1504,100 @@ RT_CHECK(d3d9_lock_aliases_host_memory) {
     free(vb.bits); free(tex.bits);
     up_teardown();
 }
+
+// Groupe retiré par le conteneur : le niveau encore verrouillé rend son alias.
+static void *grp_tex_vtbl[22], *grp_surf_vtbl[17];
+static Fake grp_tex, grp_surf;
+static uint8_t *grp_bits;
+static int32_t grp_level(Fake *self, uint32_t level, void **out) { (void)self; assert(level == 0); ++grp_tex.refs; *out = &grp_surf; return 0; }
+static uint32_t grp_surf_addref(Fake *self) { (void)self; return (uint32_t)++grp_tex.refs; }
+static uint32_t grp_surf_release(Fake *self) { (void)self; return (uint32_t)--grp_tex.refs; }
+static int32_t grp_surf_desc(Fake *self, uint32_t *desc) { (void)self; memset(desc, 0, 32); desc[0] = 21; desc[6] = 64; desc[7] = 64; return 0; }
+static int32_t grp_surf_lock(Fake *self, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    (void)self; (void)rect; (void)flags; locked->Pitch = 256; locked->pBits = grp_bits; return 0;
+}
+static int32_t up_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
+                                 uint32_t pool, void **out, void *shared) {
+    (void)self; (void)w; (void)h; (void)levels; (void)usage; (void)format; (void)pool; (void)shared;
+    up_note(); grp_tex.refs = 1; *out = &grp_tex; return 0;
+}
+uint32_t rt_vm_mapped_bytes(void);   // vm.c
+RT_CHECK(d3d9_lock_alias_released_with_its_group) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(grp_tex_vtbl, 22); fill(grp_surf_vtbl, 17);
+    grp_tex_vtbl[1] = (void *)f_addref; grp_tex_vtbl[2] = (void *)f_release; grp_tex_vtbl[10] = (void *)f_get_type;
+    grp_tex_vtbl[18] = (void *)grp_level;
+    grp_surf_vtbl[1] = (void *)grp_surf_addref; grp_surf_vtbl[2] = (void *)grp_surf_release;
+    grp_surf_vtbl[12] = (void *)grp_surf_desc; grp_surf_vtbl[13] = (void *)grp_surf_lock;
+    grp_tex = (Fake){grp_tex_vtbl, 0, 3, NULL, NULL}; grp_surf = (Fake){grp_surf_vtbl, 0, 1, NULL, NULL};
+    up_device_vtbl[23] = (void *)up_create_texture;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax);
+    up_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &up_device, D3D9_IDirect3DDevice9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t before = rt_vm_mapped_bytes();
+    assert(CALL(dev, IDirect3DDevice9, CreateTexture, 64, 64, 1, 0, 21, 1, out, 0).eax == 0);
+    uint32_t tex = R32(out);
+    assert(CALL(tex, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    assert(CALL(level, IDirect3DSurface9, LockRect, locked, 0, 0).eax == 0 && R32(locked + 4));
+    assert(rt_vm_mapped_bytes() > before);
+    assert(CALL0(level, IUnknown, Release).eax == 1);            // le niveau garde son verrou
+    assert(CALL0(tex, IUnknown, Release).eax == 0);              // groupe détruit
+    assert(rt_d3d9_find_proxy(&grp_surf) == 0 && rt_vm_mapped_bytes() == before);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    free(grp_bits);
+    up_teardown();
+}
+
+// Dernier Release en cours sur un thread (verrou invité relâché) pendant
+// qu'un autre reçoit un objet à la même adresse : il ne doit pas recevoir
+// l'ancien mandataire, que le premier va retirer.
+static void *race_vtbl[5];
+static Fake race_object = {race_vtbl, 0, 0, NULL, NULL};
+static atomic_int race_in_release, race_go;
+static uint32_t race_release(Fake *self) {
+    atomic_store(&race_in_release, 1);
+    while (!atomic_load(&race_go)) usleep(100);
+    usleep(20000);   // le thread du jeu atteint d3d9_proxy pendant ce temps
+    return (uint32_t)--self->refs;
+}
+static uint32_t race_proxy;
+static void *race_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    assert(CALL0(race_proxy, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_its_proxy) {
+    up_setup();
+    assert(rt_d3d9_available());
+    fill(race_vtbl, 5); race_vtbl[1] = (void *)f_addref; race_vtbl[2] = (void *)race_release;
+    race_object.refs = 1;
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    race_proxy = d3d9_proxy(&c, &race_object, D3D9_IDirect3DVertexDeclaration9);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, race_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    race_object.refs = 1;   // « nouvel » objet rendu à la même adresse par la bibliothèque
+    uint32_t fresh = d3d9_proxy(&c, &race_object, D3D9_IDirect3DVertexDeclaration9);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    rt_guest_enter();
+    assert(R32(fresh + 4) == tag(D3D9_IDirect3DVertexDeclaration9));   // vivant (peut réutiliser le bloc de l'ancien)
+    assert(rt_d3d9_find_proxy(&race_object) == fresh);
+    rt_guest_leave();
+    up_teardown();
+}

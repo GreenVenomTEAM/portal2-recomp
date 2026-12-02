@@ -125,7 +125,10 @@ With the upstream library:
   `tools/gen_d3d9.py` and used by the hand-written methods). Bridge state
   (proxy table, event queries, lock aliases) is only touched before and
   after a call, never across one: `d3d9_proxy` looks its entry up again
-  after the `GetType` call that types an abstract resource. Calls are then
+  after the `GetType` call that types an abstract resource, and waits while
+  another thread is inside the `Release` of the same host object (a final
+  `Release` lets the library reuse the address). The requested fullscreen
+  state is published only when the call succeeds. Calls are then
   no longer serialized by the guest lock: the library serializes them on a
   device created with `D3DCREATE_MULTITHREADED`, and whether Source sets
   that flag is not checked.
@@ -139,7 +142,8 @@ With the upstream library:
   copy. The area is sized from the lock's range, or from `GetDesc` /
   `GetLevelDesc` (format, block size, rectangle or box; NV12/YV12 take
   their chroma plane). An alias lives until the last `Unlock` of its
-  subresource, or the object's last `Release`. On the perf/lock-remap
+  subresource, or the object's last `Release` (texture levels retired with
+  their container included). On the perf/lock-remap
   prototype this cost 3.6 % against `alloc_app` (laser_over_goo, 1440p
   MSAA 4: about 17 000 locks a second at 3.2 µs each).
 - What the upstream library does not get from the runtime: the display
@@ -304,10 +308,11 @@ With the upstream library:
   pass for `Windowed`; mouse events through upstream's subview (a plain
   `NSView` added inside SDL's Metal view); the back buffer following the
   view's size in Retina pixels where the runtime chose a window scale of 1;
-  `CreateDevice` or `Reset` from a thread other than the main thread; and a
-  host object freed by one thread's `Release` and reused by another
-  thread's creation before the first thread retires its proxy, which the
-  guest lock no longer rules out.
+  and `CreateDevice` or `Reset` from a thread other than the main thread.
+  A host object freed by one thread's final `Release` and handed to another
+  thread at the same address before the first retires its proxy is covered
+  only for the object `Release` was called on: `d3d9_proxy` waits while that
+  entry is being released. Texture levels destroyed with it are not.
 - Retina: `metal_layer` reports the game's back buffer size (window points ×
   window scale), the same rule as the OpenGL path; mtld3d resamples to the
   layer's bounds × contentsScale if they differ. Fullscreen in Retina is not
