@@ -27,7 +27,13 @@ Argument kinds (one stack word each; d3d9 has no 64-bit argument):
                      address of the pixels, handed over as a host pointer; the
                      method must have Width, Height and Format scalars, which
                      size the pixel validation (d3d9_user_memory_check)
-  params, params_out D3DPRESENT_PARAMETERS (56 bytes i386, 64 arm64) in/out, out
+  params, params_out D3DPRESENT_PARAMETERS (56 bytes i386, 64 arm64) in/out, out;
+                     the fullscreen state the guest asked for is kept per
+                     object: the returned interface (pp) if the method has
+                     one, else self
+  fsmode             D3DDISPLAYMODEEX * of CreateDeviceEx/ResetEx (24 bytes),
+                     after the params: NULL when the bridge turned that
+                     fullscreen request into a windowed one (upstream ABI)
   adapterid          D3DADAPTER_IDENTIFIER9 out (1100 / 1104)
   creation           D3DDEVICE_CREATION_PARAMETERS out (16 / 24)
   lockptr            void ** of Lock: host pointer -> guest address
@@ -301,7 +307,7 @@ interface IDirect3D9Ex : IDirect3D9 {02177241-69FC-400C-8FF1-93A44DF6861D}
     UINT GetAdapterModeCountEx(u Adapter, in:12 pFilter)
     HRESULT EnumAdapterModesEx(u Adapter, in:12 pFilter, u Mode, out:24 pMode)
     HRESULT GetAdapterDisplayModeEx(u Adapter, out:24 pMode, out:4 pRotation)
-    HRESULT CreateDeviceEx(u Adapter, u DeviceType, hwnd hFocusWindow, u BehaviorFlags, params pPresentationParameters, in:24 pFullscreenDisplayMode, pp:IDirect3DDevice9Ex ppReturnedDeviceInterface)
+    HRESULT CreateDeviceEx(u Adapter, u DeviceType, hwnd hFocusWindow, u BehaviorFlags, params pPresentationParameters, fsmode pFullscreenDisplayMode, pp:IDirect3DDevice9Ex ppReturnedDeviceInterface)
     HRESULT GetAdapterLUID(u Adapter, out:8 pLUID)
 
 interface IDirect3DDevice9Ex : IDirect3DDevice9 {B18B10CE-2649-405A-870F-95F777D4313A}
@@ -318,7 +324,7 @@ interface IDirect3DDevice9Ex : IDirect3DDevice9 {B18B10CE-2649-405A-870F-95F777D
     HRESULT CreateRenderTargetEx(u Width, u Height, u Format, u MultiSample, u MultisampleQuality, u Lockable, pp:IDirect3DSurface9 ppSurface, shared pSharedHandle, u Usage)
     HRESULT CreateOffscreenPlainSurfaceEx(u Width, u Height, u Format, u Pool, pp:IDirect3DSurface9 ppSurface, shared:(Pool == 2) pSharedHandle, u Usage)
     HRESULT CreateDepthStencilSurfaceEx(u Width, u Height, u Format, u MultiSample, u MultisampleQuality, u Discard, pp:IDirect3DSurface9 ppSurface, shared pSharedHandle, u Usage)
-    HRESULT ResetEx(params pPresentationParameters, in:24 pFullscreenDisplayMode)
+    HRESULT ResetEx(params pPresentationParameters, fsmode pFullscreenDisplayMode)
     HRESULT GetDisplayModeEx(u iSwapChain, out:24 pMode, out:4 pRotation)
 
 interface IDirect3DSwapChain9Ex : IDirect3DSwapChain9 {91886CAF-1C3D-4D2E-A0AB-3E4C7D8D3303}
@@ -329,7 +335,7 @@ interface IDirect3DSwapChain9Ex : IDirect3DSwapChain9 {91886CAF-1C3D-4D2E-A0AB-3
 
 RETURNS = {'HRESULT': 'int32_t', 'ULONG': 'uint32_t', 'UINT': 'uint32_t', 'DWORD': 'uint32_t',
            'BOOL': 'uint32_t', 'void': 'void', 'float': 'float', 'HMONITOR': 'void *'}
-SIMPLE = {'hwnd', 'shared', 'params', 'params_out', 'adapterid', 'creation', 'lockptr', 'lockrect',
+SIMPLE = {'hwnd', 'shared', 'params', 'params_out', 'fsmode', 'adapterid', 'creation', 'lockptr', 'lockrect',
           'lockbox', 'shader', 'decl', 'rgndata'}
 
 
@@ -509,8 +515,13 @@ def thunk(interfaces, method):
                     raise SystemExit(f'{method.full} : shared:EXPR sans Width/Height/Format pour valider les pixels')
                 lines.append(f'    d3d9_user_memory_check(c, a_{n}, a_Width, a_Height, a_Format);')
         elif p.kind in ('params', 'params_out'):
+            owner = next((f'h_{q.name}' for q in method.params if q.kind == 'pp'), 'self')
             lines.append(f'    D3d9HostParams h_{n}; void *a_{n} = d3d9_params_in(c, g_{n}, &h_{n}, {int(p.kind == "params")});')
-            after.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n});')
+            after.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n}, {owner});')
+        elif p.kind == 'fsmode':
+            if not any(q.kind == 'params' for q in method.params[:method.params.index(p)]):
+                raise SystemExit(f'{method.full} : fsmode sans params avant lui')
+            lines.append(f'    void *a_{n} = d3d9_fullscreen_mode_in(c, g_{n});')
         elif p.kind == 'adapterid':
             lines.append(f'    D3d9HostAdapterId h_{n}; void *a_{n} = d3d9_adapter_id_in(c, g_{n}, &h_{n});')
             after.append(f'    if (hr >= 0) d3d9_adapter_id_out(c, g_{n}, &h_{n});')

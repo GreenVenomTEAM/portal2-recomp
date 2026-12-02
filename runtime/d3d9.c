@@ -602,6 +602,7 @@ static void unlink_entry(Entry *e) {
     erase(e);
     --live;
 }
+static void fullscreen_forget(const void *owner);
 // Retire une entrée, son mandataire et tous les objets qui en dépendent.
 static void retire_group(Entry *e) {
     const void *host = e->host;
@@ -609,6 +610,7 @@ static void retire_group(Entry *e) {
     unlink_entry(e);
     retire(proxy);
     d3d9_lock_forget((void *)host);   // alias de Lock encore tenus (ABI amont)
+    fullscreen_forget(host);
     for (size_t i = 0; children && i < capacity; ++i)
         if (entries[i].parent == host && entries[i].host != TOMBSTONE) {
             entries[i].parent = NULL;
@@ -769,23 +771,65 @@ void d3d9_user_memory_check(CPU *c, void *slot, uint32_t width, uint32_t height,
 // Plein écran demandé à la bibliothèque amont : elle refuse Windowed = FALSE
 // (D3DERR_INVALIDCALL), le plein écran appartient à l'hôte (SDL, comme pour
 // OpenGL). L'appareil est donc créé fenêtré dans la vue, et le jeu relit
-// Windowed = FALSE et sa fréquence (sous le verrou invité ; Source n'a qu'une
-// chaîne d'échange).
-typedef struct { int active; uint32_t refresh; } FullscreenAsked;
-static FullscreenAsked fullscreen_asked;              // dernier appel réussi (GetPresentParameters)
+// Windowed = FALSE et sa fréquence. L'état demandé est gardé par objet hôte :
+// appareil (CreateDevice, Reset : chaîne implicite) ou chaîne additionnelle
+// (CreateAdditionalSwapChain). GetPresentParameters d'une chaîne sans état
+// propre lit celui de son appareil (GetDevice). Table sous le verrou invité.
+typedef struct { const void *owner; int active; uint32_t refresh; } FullscreenAsked;
+static FullscreenAsked *fullscreen_asked;
+static size_t fullscreen_count, fullscreen_capacity;
 static _Thread_local FullscreenAsked fullscreen_call;   // appel en cours sur ce thread (params_in → params_out)
 static _Thread_local int fullscreen_call_pending;
+static FullscreenAsked *fullscreen_of(const void *owner) {
+    for (size_t i = 0; owner && i < fullscreen_count; ++i)
+        if (fullscreen_asked[i].owner == owner) return &fullscreen_asked[i];
+    return NULL;
+}
+static void fullscreen_forget(const void *owner) {
+    FullscreenAsked *f = fullscreen_of(owner);
+    if (f) *f = fullscreen_asked[--fullscreen_count];
+}
+static void fullscreen_publish(const void *owner, FullscreenAsked asked) {
+    if (!owner) return;
+    FullscreenAsked *f = fullscreen_of(owner);
+    if (!f) {   // fenêtré aussi : une chaîne additionnelle fenêtrée ne lit pas l'état de son appareil
+        if (fullscreen_count == fullscreen_capacity) {
+            size_t next = fullscreen_capacity ? 2 * fullscreen_capacity : 4;
+            FullscreenAsked *bigger = realloc(fullscreen_asked, next * sizeof(*bigger));
+            if (!bigger) abort();
+            fullscreen_asked = bigger, fullscreen_capacity = next;
+        }
+        f = &fullscreen_asked[fullscreen_count++];
+    }
+    *f = (FullscreenAsked){owner, asked.active, asked.refresh};
+}
+// État d'une chaîne d'échange (seul params_out sans appel en cours :
+// IDirect3DSwapChain9::GetPresentParameters) sans entrée propre : celui de
+// son appareil, donc de sa chaîne implicite.
+static FullscreenAsked fullscreen_lookup(const void *swap_chain) {
+    FullscreenAsked *f = fullscreen_of(swap_chain);
+    if (f || !swap_chain || !fullscreen_count) return f ? *f : (FullscreenAsked){0};
+    void *device = NULL;
+    if (D3D9_HOST(((int32_t (*)(const void *, void **))D3D9_VTBL(swap_chain)[D3D9_SLOT_IDirect3DSwapChain9_GetDevice])(
+            swap_chain, &device)) < 0 || !device)
+        return (FullscreenAsked){0};
+    f = fullscreen_of(device);
+    FullscreenAsked asked = f ? *f : (FullscreenAsked){0};
+    D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(device)[2])(device));   // Release de GetDevice
+    return asked;
+}
 void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *h, int input) {
+    fullscreen_call_pending = 0;
     if (!guest) return NULL;
     memset(h, 0, sizeof(*h));
-    if (!input) { fullscreen_call_pending = 0; rt_write_span(c, guest, PP_SIZE); return h; }
+    if (!input) { rt_write_span(c, guest, PP_SIZE); return h; }
     rt_write_span(c, guest, PP_SIZE);   // CreateDevice/Reset y réécrivent les valeurs effectives
     uint32_t *before = &h->BackBufferWidth, *after = &h->Windowed;
     for (unsigned i = 0; i < 7; ++i) before[i] = R32(guest + 4 * i);
     h->hDeviceWindow = d3d9_hwnd(c, R32(guest + PP_HWND));
     for (unsigned i = 0; i < 6; ++i) after[i] = R32(guest + PP_WINDOWED + 4 * i);
     if (library_abi == RT_D3D9_ABI_UPSTREAM) {
-        fullscreen_call = (FullscreenAsked){!h->Windowed, h->FullScreen_RefreshRateInHz};
+        fullscreen_call = (FullscreenAsked){NULL, !h->Windowed, h->FullScreen_RefreshRateInHz};
         fullscreen_call_pending = 1;   // publié par d3d9_params_out si l'appel réussit
         if (!h->Windowed) {
             static int logged;
@@ -796,20 +840,33 @@ void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *h, int input) {
     }
     return h;
 }
-void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *given) {
+// Mode plein écran de CreateDeviceEx / ResetEx (après leurs paramètres) : la
+// bibliothèque amont refuse un mode avec Windowed = TRUE (ResetEx), il ne
+// passe donc pas quand d3d9_params_in a rendu la demande fenêtrée.
+void *d3d9_fullscreen_mode_in(CPU *c, uint32_t guest) {
+    void *mode = d3d9_in(c, guest, 24);
+    return fullscreen_call_pending && fullscreen_call.active ? NULL : mode;
+}
+void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *given, const void *owner) {
     if (!guest) return;
     rt_write_span(c, guest, PP_SIZE);
     D3d9HostParams copy;
     const D3d9HostParams *h = given;
-    if (library_abi == RT_D3D9_ABI_UPSTREAM && fullscreen_call_pending) {
-        fullscreen_asked = fullscreen_call;
-        fullscreen_call_pending = 0;
-    }
-    if (library_abi == RT_D3D9_ABI_UPSTREAM && fullscreen_asked.active && given->Windowed) {
-        copy = *given;
-        copy.Windowed = 0;
-        copy.FullScreen_RefreshRateInHz = fullscreen_asked.refresh;
-        h = &copy;
+    if (library_abi == RT_D3D9_ABI_UPSTREAM) {
+        FullscreenAsked asked;
+        if (fullscreen_call_pending) {
+            fullscreen_publish(owner, fullscreen_call);
+            fullscreen_call_pending = 0;
+            asked = fullscreen_call;
+        } else {
+            asked = fullscreen_lookup(owner);   // GetPresentParameters
+        }
+        if (asked.active && given->Windowed) {
+            copy = *given;
+            copy.Windowed = 0;
+            copy.FullScreen_RefreshRateInHz = asked.refresh;
+            h = &copy;
+        }
     }
     const uint32_t *before = &h->BackBufferWidth, *after = &h->Windowed;
     for (unsigned i = 0; i < 7; ++i) W32(guest + 4 * i, before[i]);

@@ -1414,6 +1414,80 @@ RT_CHECK(d3d9_upstream_releases_guest_lock_around_library_calls) {
     up_teardown();
 }
 
+// Plein écran rendu fenêtré : ResetEx ne reçoit pas de mode (l'amont refuse
+// un mode avec Windowed = TRUE) ; l'état demandé est gardé par appareil et par
+// chaîne, une chaîne additionnelle fenêtrée ne le change pas pour l'appareil.
+static void *fx_vtbl[134], *fx_chain_vtbl[12];
+static Fake fx_device = {fx_vtbl, 0, 0, NULL, NULL}, fx_implicit = {fx_chain_vtbl, 0, 0, NULL, NULL},
+            fx_extra = {fx_chain_vtbl, 0, 0, NULL, NULL};
+static const void *fx_mode;
+static int32_t fx_reset_ex(Fake *self, D3d9HostParams *pp, const void *mode) {
+    (void)self; up_note();
+    assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);
+    fx_mode = mode;
+    return 0;
+}
+static int32_t fx_create_chain(Fake *self, D3d9HostParams *pp, void **out) {
+    (void)self; up_note(); assert(pp->Windowed == 1);
+    fx_extra.refs = 1; *out = &fx_extra; return 0;
+}
+static int32_t fx_get_chain(Fake *self, uint32_t index, void **out) {
+    (void)self; up_note(); assert(index == 0); ++fx_implicit.refs; *out = &fx_implicit; return 0;
+}
+static int32_t fx_chain_device(Fake *self, void **out) { (void)self; up_note(); ++fx_device.refs; *out = &fx_device; return 0; }
+static int32_t fx_chain_params(Fake *self, D3d9HostParams *pp) {
+    (void)self; up_note(); memset(pp, 0, sizeof(*pp)); pp->BackBufferWidth = 640; pp->Windowed = 1; pp->hDeviceWindow = &up_view;
+    return 0;
+}
+static uint32_t fx_windowed(uint32_t chain) {
+    uint32_t pp = SCRATCH + 0x300;
+    memset(GPTR(pp), 0xcc, 56);
+    assert(CALL(chain, IDirect3DSwapChain9, GetPresentParameters, pp).eax == 0 && R32(pp) == 640);
+    return R32(pp + 0x20) | R32(pp + 0x30) << 1;   // Windowed, fréquence (décalée)
+}
+RT_CHECK(d3d9_upstream_fullscreen_state_per_object) {
+    up_setup();
+    fill(fx_vtbl, 134); fill(fx_chain_vtbl, 12);
+    fx_vtbl[1] = fx_chain_vtbl[1] = (void *)up_addref; fx_vtbl[2] = fx_chain_vtbl[2] = (void *)up_release;
+    fx_vtbl[13] = (void *)fx_create_chain; fx_vtbl[14] = (void *)fx_get_chain; fx_vtbl[132] = (void *)fx_reset_ex;
+    fx_chain_vtbl[8] = (void *)fx_chain_device; fx_chain_vtbl[9] = (void *)fx_chain_params;
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t d3d = c.eax;
+    fx_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &fx_device, D3D9_IDirect3DDevice9Ex), pp = SCRATCH, mode = SCRATCH + 0x100, out = SCRATCH + 0x200;
+    memset(GPTR(mode), 0, 24); W32(mode, 24); W32(mode + 4, 1280); W32(mode + 8, 720); W32(mode + 12, 60); W32(mode + 16, 22);
+
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 1); fx_mode = NULL;   // fenêtré : le mode passe tel quel (à la bibliothèque d'en juger)
+    assert(CALL(dev, IDirect3DDevice9Ex, ResetEx, pp, mode).eax == 0 && fx_mode == GPTR(mode));
+    W32(pp + 0x20, 0); W32(pp + 0x30, 60); fx_mode = GPTR(mode);   // plein écran : rendu fenêtré, sans mode
+    assert(CALL(dev, IDirect3DDevice9Ex, ResetEx, pp, mode).eax == 0 && fx_mode == NULL);
+    assert(R32(pp + 0x20) == 0 && R32(pp + 0x30) == 60);
+
+    memset(GPTR(pp), 0, 56);   // chaîne additionnelle fenêtrée
+    W32(pp, 320); W32(pp + 4, 200); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd); W32(pp + 0x20, 1);
+    assert(CALL(dev, IDirect3DDevice9, CreateAdditionalSwapChain, pp, out).eax == 0);
+    uint32_t extra = R32(out);
+    assert(extra && R32(pp + 0x20) == 1);
+    assert(CALL(dev, IDirect3DDevice9, GetSwapChain, 0, out).eax == 0);
+    uint32_t implicit = R32(out);
+    assert(fx_windowed(implicit) == (0 | 60u << 1));   // chaîne implicite : état de l'appareil, toujours plein écran
+    assert(fx_windowed(extra) == 1);                   // la sienne, fenêtrée
+
+    assert(CALL0(implicit, IUnknown, Release).eax == 0);
+    assert(CALL0(extra, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0 && fx_device.refs == 0);
+    assert(CALL0(d3d, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
+}
+
 // ---------------------------------------------------------------- verrous hors de l'espace invité
 // ABI amont : Lock rend de la mémoire hôte ordinaire, que d3d9_lock.c aliase
 // dans l'espace invité (mêmes pages physiques).
