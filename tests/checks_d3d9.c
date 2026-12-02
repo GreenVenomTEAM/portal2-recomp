@@ -1796,3 +1796,52 @@ RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_its_proxy) {
     rt_guest_leave();
     up_teardown();
 }
+
+// Même course sur un niveau : le dernier Release de la texture détruit aussi
+// ses surfaces de niveau, dont l'adresse peut revenir à un autre objet.
+static void *rc_tex_vtbl[22], *rc_level_vtbl[17];
+static Fake rc_tex = {rc_tex_vtbl, 0, 3, NULL, NULL}, rc_level = {rc_level_vtbl, 0, 1, NULL, NULL};
+static int32_t rc_get_level(Fake *self, uint32_t level, void **out) { (void)level; ++self->refs; *out = &rc_level; return 0; }
+static uint32_t rc_level_release(Fake *self) { (void)self; return (uint32_t)--rc_tex.refs; }
+static uint32_t rc_tex_proxy;
+static void *rc_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    assert(CALL0(rc_tex_proxy, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_a_child_proxy) {
+    up_setup();
+    assert(rt_d3d9_available());
+    fill(rc_tex_vtbl, 22); fill(rc_level_vtbl, 17);
+    rc_tex_vtbl[1] = (void *)f_addref; rc_tex_vtbl[2] = (void *)race_release; rc_tex_vtbl[10] = (void *)f_get_type;
+    rc_tex_vtbl[18] = (void *)rc_get_level;
+    rc_level_vtbl[1] = (void *)f_addref; rc_level_vtbl[2] = (void *)rc_level_release;
+    rc_tex.refs = 1;
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    rc_tex_proxy = d3d9_proxy(&c, &rc_tex, D3D9_IDirect3DTexture9);
+    uint32_t out = SCRATCH + 0x100;
+    assert(CALL(rc_tex_proxy, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    assert(level && rc_tex.refs == 2);
+    assert(CALL0(level, IUnknown, Release).eax == 1);   // le niveau vit tant que la texture vit
+    assert(rt_d3d9_find_proxy(&rc_level) == level);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, rc_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    rc_level.refs = 1;   // surface neuve rendue à l'adresse de l'ancien niveau
+    uint32_t fresh = d3d9_proxy(&c, &rc_level, D3D9_IDirect3DSurface9);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    rt_guest_enter();
+    assert(R32(fresh + 4) == tag(D3D9_IDirect3DSurface9));   // pas retiré avec l'ancien groupe
+    assert(rt_d3d9_find_proxy(&rc_level) == fresh);
+    rt_guest_leave();
+    up_teardown();
+}

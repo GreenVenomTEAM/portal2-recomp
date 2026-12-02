@@ -553,13 +553,33 @@ static unsigned concrete(CPU *c, void *host, unsigned iface) {
     return (unsigned)result;
 }
 
-// ABI amont : un autre thread est dans le Release de cet objet, verrou invité
-// relâché. S'il rend 0, la bibliothèque a pu redonner cette adresse à l'objet
-// que l'appelant reçoit ; l'ancien mandataire ne doit pas lui être rendu.
-// Attente (verrou relâché) que ce Release ait retiré son mandataire.
+// ABI amont : un autre thread est dans le dernier Release possible d'un
+// groupe, verrou invité relâché. S'il rend 0, la bibliothèque a détruit le
+// groupe entier (conteneur et niveaux) et a pu redonner l'une de ses adresses
+// à l'objet que l'appelant reçoit ; un ancien mandataire du groupe ne doit pas
+// lui être rendu. Release marque la racine du groupe (celle que drop
+// retirerait) ; une entrée dont la racine ou un ancêtre est marqué attend
+// (verrou relâché) que ce Release ait fini.
+static unsigned releases_in_flight;
+static Entry *group_root(Entry *e) {
+    Entry *root = e;
+    while (root->shared && root->parent) {
+        Entry *up = find(root->parent);
+        if (!up) break;
+        root = up;
+    }
+    return root;
+}
+static int in_release(const Entry *e) {
+    for (unsigned depth = 0; e && depth < 64; ++depth) {
+        if (e->releasing) return 1;
+        e = e->parent ? find(e->parent) : NULL;
+    }
+    return 0;
+}
 static Entry *find_settled(const void *host) {
     Entry *e = find(host);
-    while (e && e->releasing) {
+    while (e && releases_in_flight && in_release(e)) {
         unsigned saved = rt_guest_suspend();
         sched_yield();
         rt_guest_resume(saved);
@@ -647,13 +667,7 @@ static void link_child(const void *host, const void *parent, int shared) {
 static void drop(uint32_t proxy) {
     Entry *e = find(proxy_host(proxy));
     if (!e || e->proxy != proxy) { retire(proxy); return; }   // mandataire déjà remplacé
-    Entry *root = e;
-    while (root->shared && root->parent) {
-        Entry *up = find(root->parent);
-        if (!up) break;
-        root = up;
-    }
-    retire_group(root);
+    retire_group(group_root(e));
 }
 
 static void *self_of(CPU *c, const D3d9Method *m) {
@@ -1004,7 +1018,13 @@ static int identify(void *object, void **typed) {
 // référence portée par unknown est consommée ; le mandataire rendu en porte
 // une sur son propre pointeur d'interface. 0 si l'objet n'a aucune interface d3d9.
 static uint32_t identity_proxy(CPU *c, void *unknown) {
-    Entry *u = find(unknown);
+    // Comme d3d9_proxy : ni U ni le mandataire canonique ne viennent d'un
+    // groupe dont le dernier Release est en cours.
+    Entry *u = find_settled(unknown), *typed_entry;
+    while (u && u->canon && releases_in_flight && (typed_entry = find(proxy_host(u->canon))) && in_release(typed_entry)) {
+        find_settled(proxy_host(u->canon));
+        u = find_settled(unknown);
+    }
     uint32_t proxy;
     if (u && u->canon) {
         proxy = u->canon;
@@ -1064,10 +1084,17 @@ void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a) {
 void d3d9_manual_IUnknown_Release(CPU *c, void *self, uint32_t a) {
     uint32_t proxy = R32(a - 4);
     Entry *e = rt_d3d9_unlocked_calls ? find(self) : NULL;
-    int marked = e && e->proxy == proxy && e->releasing < UINT8_MAX;
-    if (marked) ++e->releasing;
+    const void *marked = NULL;   // racine du groupe que ce Release peut détruire
+    if (e && e->proxy == proxy) {
+        Entry *root = group_root(e);
+        if (root->releasing < UINT8_MAX) { ++root->releasing; ++releases_in_flight; marked = root->host; }
+    }
     uint32_t count = host_release(self);
-    if (marked && (e = find(self)) && e->releasing) --e->releasing;   // e déplacé si la table a grandi
+    if (marked) {   // entrée relue : la table a pu grandir ou la racine être retirée
+        Entry *root = find(marked);
+        if (root && root->releasing) --root->releasing;
+        --releases_in_flight;
+    }
     if (!count) drop(proxy);   // alias de Lock rendus avec le groupe (retire_group)
     c->eax = count;
 }
