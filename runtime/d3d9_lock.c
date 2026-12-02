@@ -248,15 +248,20 @@ static void *level_of(void *container, uint32_t kind, uint32_t sub) {
 // la même, son verrou est rendu. Les candidats sont copiés avant les appels à
 // la bibliothèque (qui relâchent le verrou invité) ; release recherche à nouveau.
 static void cross_release(void *self, uint32_t sub, uint32_t kind) {
-    enum { MAX = 32 };
-    Held candidates[MAX];
     size_t n = 0;
     if (kind == HELD_LEVEL) {   // self est un niveau : verrou pris par son conteneur ?
         void *parent = (void *)d3d9_parent_of(self);
-        for (size_t i = 0; parent && i < held_count && n < MAX; ++i)
+        if (!parent) return;
+        for (size_t i = 0; i < held_count; ++i)
+            if (held[i].object == parent && (held[i].kind == HELD_TEXTURE || held[i].kind == HELD_CUBE)) ++n;
+        Held *candidates = n ? malloc(n * sizeof(*candidates)) : NULL;
+        if (n && !candidates) abort();
+        n = 0;
+        for (size_t i = 0; i < held_count; ++i)
             if (held[i].object == parent && (held[i].kind == HELD_TEXTURE || held[i].kind == HELD_CUBE)) candidates[n++] = held[i];
         for (size_t i = 0; i < n; ++i)
-            if (level_of(parent, candidates[i].kind, candidates[i].sub) == self) { release(parent, candidates[i].sub); return; }
+            if (level_of(parent, candidates[i].kind, candidates[i].sub) == self) { release(parent, candidates[i].sub); break; }
+        free(candidates);
     } else if (kind == HELD_TEXTURE || kind == HELD_CUBE) {   // self est un conteneur : verrou pris par le niveau ?
         for (size_t i = 0; i < held_count && !n; ++i)
             if (held[i].kind == HELD_LEVEL && d3d9_parent_of(held[i].object) == self) n = 1;

@@ -1701,6 +1701,69 @@ RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
     up_teardown();
 }
 
+// Lock d'un autre thread pendant l'Unlock hôte du premier (verrou invité
+// relâché) : l'alias neuf reste valable jusqu'à son propre Unlock.
+static atomic_int relock_in_unlock, relock_done;
+static int32_t relock_unlock(HostBuffer *self) {
+    ++self->unlocks;
+    if (self->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
+        atomic_store(&relock_in_unlock, 1);
+        while (!atomic_load(&relock_done)) usleep(100);
+    }
+    return 0;
+}
+static HostBuffer *relock_vb;
+static void *relock_unlocker(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(16);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, relock_vb, args);
+    assert(c.eax == 0);
+    rt_free(args);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_lock_alias_survives_an_unlock_racing_a_relock) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    static void *vtbl[14];
+    vtbl[11] = (void *)hb_lock; vtbl[12] = (void *)relock_unlock; vtbl[13] = (void *)hb_desc;
+    static HostBuffer vb;
+    vb = (HostBuffer){vtbl, NULL, (uint32_t)page, 0, 0};
+    relock_vb = &vb;
+    assert(!posix_memalign((void **)&vb.bits, page, vb.size));
+    memset(vb.bits, 0, vb.size);
+    atomic_store(&relock_in_unlock, 0); atomic_store(&relock_done, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(16), out = rt_alloc(4), before = rt_vm_mapped_bytes();
+    W32(args, 0); W32(args + 4, 64); W32(args + 8, out); W32(args + 12, 0);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    assert(c.eax == 0 && R32(out));
+    rt_guest_leave();
+    pthread_t unlocker;
+    assert(!pthread_create(&unlocker, NULL, relock_unlocker, NULL));
+    while (!atomic_load(&relock_in_unlock)) usleep(100);
+    rt_guest_enter();
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);   // Lock neuf pendant l'Unlock hôte de l'autre thread
+    uint32_t fresh = R32(out);
+    assert(c.eax == 0 && fresh);
+    atomic_store(&relock_done, 1);
+    rt_guest_leave();
+    assert(!pthread_join(unlocker, NULL));
+    rt_guest_enter();
+    W32(fresh + 8, 0x12345678u);   // toujours projeté
+    assert(vb.bits[8] == 0x78);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && vb.unlocks == 2 && rt_vm_mapped_bytes() == before);
+    rt_free(args); rt_free(out);
+    rt_guest_leave();
+    free(vb.bits);
+    up_teardown();
+}
+
 // Groupe retiré par le conteneur : le niveau encore verrouillé rend son alias.
 static void *grp_tex_vtbl[22], *grp_surf_vtbl[17];
 static Fake grp_tex, grp_surf;
@@ -1795,6 +1858,55 @@ RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
     assert(CALL0(dev, IUnknown, Release).eax == 0);
     rt_guest_leave();
     if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    free(grp_bits);
+    up_teardown();
+}
+
+// Plus de 32 faces / niveaux d'un cube verrouillés par le cube et rendus par
+// leurs surfaces, dans l'ordre inverse : aucun alias ne reste.
+enum { CUBE_LEVELS = 6, CUBE_SUBS = 6 * CUBE_LEVELS };
+static void *cube_many_vtbl[22], *cube_many_surf_vtbl[17];
+static Fake cube_many = {cube_many_vtbl, 0, 5, NULL, NULL}, cube_many_surf[CUBE_SUBS];
+static int32_t cm_level_desc(Fake *self, uint32_t level, uint32_t *desc) { (void)level; return grp_surf_desc(self, desc); }
+static int32_t cm_surface(Fake *self, uint32_t face, uint32_t level, void **out) {
+    assert(face < 6 && level < CUBE_LEVELS); ++self->refs; *out = &cube_many_surf[face * CUBE_LEVELS + level]; return 0;
+}
+static int32_t cm_lock(Fake *self, uint32_t face, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    (void)face; (void)level; return grp_surf_lock(self, locked, rect, flags);
+}
+static int32_t cm_unlock(Fake *self, uint32_t face, uint32_t level) { (void)self; (void)face; (void)level; return 0; }
+static uint32_t cm_surf_addref(Fake *self) { (void)self; return (uint32_t)++cube_many.refs; }
+static uint32_t cm_surf_release(Fake *self) { (void)self; return (uint32_t)--cube_many.refs; }
+RT_CHECK(d3d9_lock_alias_released_through_the_other_interface_many) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(cube_many_vtbl, 22); fill(cube_many_surf_vtbl, 17);
+    cube_many_vtbl[1] = (void *)f_addref; cube_many_vtbl[2] = (void *)f_release; cube_many_vtbl[10] = (void *)f_get_type;
+    cube_many_vtbl[17] = (void *)cm_level_desc; cube_many_vtbl[18] = (void *)cm_surface;
+    cube_many_vtbl[19] = (void *)cm_lock; cube_many_vtbl[20] = (void *)cm_unlock;
+    cube_many_surf_vtbl[1] = (void *)cm_surf_addref; cube_many_surf_vtbl[2] = (void *)cm_surf_release;
+    cube_many_surf_vtbl[14] = (void *)grp_unlock;
+    for (int i = 0; i < CUBE_SUBS; ++i) cube_many_surf[i] = (Fake){cube_many_surf_vtbl, 0, 1, NULL, NULL};
+    cube_many.refs = 1;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t cube = d3d9_proxy(&c, &cube_many, D3D9_IDirect3DCubeTexture9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t surfaces[CUBE_SUBS];
+    for (int i = 0; i < CUBE_SUBS; ++i) {
+        assert(CALL(cube, IDirect3DCubeTexture9, GetCubeMapSurface, i / CUBE_LEVELS, i % CUBE_LEVELS, out).eax == 0);
+        surfaces[i] = R32(out);
+    }
+    uint32_t before = rt_vm_mapped_bytes();
+    for (int i = 0; i < CUBE_SUBS; ++i)
+        assert(CALL(cube, IDirect3DCubeTexture9, LockRect, i / CUBE_LEVELS, i % CUBE_LEVELS, locked, 0, 0).eax == 0);
+    for (int i = CUBE_SUBS - 1; i >= 0; --i) assert(CALL0(surfaces[i], IDirect3DSurface9, UnlockRect).eax == 0);
+    assert(rt_vm_mapped_bytes() == before);
+    for (int i = 0; i < CUBE_SUBS; ++i) assert(CALL0(surfaces[i], IUnknown, Release).eax > 0);
+    assert(CALL0(cube, IUnknown, Release).eax == 0);
+    rt_guest_leave();
     free(grp_bits);
     up_teardown();
 }
