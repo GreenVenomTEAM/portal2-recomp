@@ -1653,6 +1653,54 @@ RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
     up_teardown();
 }
 
+// LockBox ATI2 : un octet par texel aussi (e2e ati2.rs,
+// an_ati2_scratch_volume_locks_a_byte_per_texel : 24x8x8 → ligne 24, tranche 192).
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, slice, width, height, depth, format; } HostVolume;
+static int32_t hv_desc(HostVolume *self, uint32_t *desc) {
+    memset(desc, 0, 28); desc[0] = self->format; desc[4] = self->width; desc[5] = self->height; desc[6] = self->depth; return 0;
+}
+static int32_t hv_lock(HostVolume *self, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
+    (void)flags;
+    locked->Pitch = (int32_t)self->pitch; locked->SlicePitch = (int32_t)self->slice;
+    locked->pBits = self->bits + (box ? (size_t)box[4] * self->slice + (size_t)box[1] * self->pitch + box[0] : 0);
+    return 0;
+}
+static int32_t hv_unlock(HostVolume *self) { (void)self; return 0; }
+RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    static void *volume_vtbl_host[11];
+    volume_vtbl_host[8] = (void *)hv_desc; volume_vtbl_host[9] = (void *)hv_lock; volume_vtbl_host[10] = (void *)hv_unlock;
+    size_t region_size;
+    void *region;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t before = rt_vm_mapped_bytes();
+    // 1024x1024x2 : ligne 1024, tranche 1 Mio, 2 Mio en tout.
+    HostVolume vol = {volume_vtbl_host, NULL, 1024, 1024 * 1024, 1024, 1024, 2, 0x32495441};
+    size_t size = (size_t)vol.slice * vol.depth;
+    vol.bits = guarded(size, &region, &region_size);
+    uint32_t args = rt_alloc(16), locked = rt_alloc(12), box = rt_alloc(24);
+    for (int with_box = 0; with_box < 2; ++with_box) {
+        static const uint32_t b[6] = {1020, 1020, 1024, 1024, 1, 2};   // dernière case de la dernière tranche
+        for (int i = 0; i < 6; ++i) W32(box + 4 * i, b[i]);
+        W32(args, locked); W32(args + 4, with_box ? box : 0); W32(args + 8, 0);
+        d3d9_manual_IDirect3DVolume9_LockBox(&c, &vol, args);
+        uint32_t bits = R32(locked + 8);
+        assert(c.eax == 0 && R32(locked) == 1024 && R32(locked + 4) == 1024 * 1024 && bits);
+        size_t offset = with_box ? (size_t)vol.slice + 1020 * 1024 + 1020 : 0;
+        W8(bits + (uint32_t)(size - offset - 1), 0x5a);
+        assert(vol.bits[size - 1] == 0x5a);
+        vol.bits[size - 1] = 0;
+        d3d9_manual_IDirect3DVolume9_UnlockBox(&c, &vol, args);
+        assert(c.eax == 0 && rt_vm_mapped_bytes() == before);
+    }
+    rt_free(args); rt_free(locked); rt_free(box);
+    assert(!munmap(region, region_size));
+    rt_guest_leave();
+    up_teardown();
+}
+
 // Groupe retiré par le conteneur : le niveau encore verrouillé rend son alias.
 static void *grp_tex_vtbl[22], *grp_surf_vtbl[17];
 static Fake grp_tex, grp_surf;
