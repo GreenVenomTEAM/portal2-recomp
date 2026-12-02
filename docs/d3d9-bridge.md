@@ -111,6 +111,12 @@ With the upstream library:
   to the spoofs upstream knows: `10de` to `nvidia`, `1002` to `amd`,
   anything else to `none` (the real Apple identity); `P2_D3D9_DEVICE_ID`
   and `P2_D3D9_CACHE` have no upstream counterpart.
+- HDR: upstream adds its own Metal view inside SDL's and, on a display with
+  EDR headroom, presents in HDR by default (`color.hdr.enable = true`: the
+  SDR picture is tone-mapped up, its whites reach the display's headroom).
+  The fork's native build always stays SDR in the host's layer, so the game
+  looks brighter on upstream. The bridge keeps upstream's default;
+  `MTLD3D_CONFIG="color.hdr.enable=false"` turns it off.
 - Fullscreen: upstream refuses `Windowed = FALSE` (the host owns
   fullscreen). The bridge creates or resets such a device windowed, with
   `FullScreen_RefreshRateInHz` 0, and writes back the `Windowed` and refresh
