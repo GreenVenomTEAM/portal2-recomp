@@ -11,8 +11,13 @@ renderer whenever that library is found and initializes; without it
 everything stays on OpenGL.
 
 The library is [mtld3d](https://github.com/athei/mtld3d) (zlib licence) by
-Alexander Theissen, built without Wine through a native host linkage that is
-not upstream yet (see [athei/mtld3d#1193](https://github.com/athei/mtld3d/issues/1193)).
+Alexander Theissen, built without Wine. The bridge takes two builds of it,
+told apart by their exports when the library is loaded (see
+[Two library ABIs](#two-library-abis)): the fork's `libd3d9metal.dylib`
+(a native host linkage with a host table, see
+[athei/mtld3d#1193](https://github.com/athei/mtld3d/issues/1193)), which
+setup.sh builds and the apps ship, and upstream's own native
+`libd3d9.dylib` (macOS only).
 Designed on 29 October 2026, in game since 30 October. On macOS
 (laser_over_goo, 2560×1440, MSAA 4, `tools/bench_renderer.py`) it ran at
 **122 fps against 81** for OpenGL, and the map loaded in 13 s instead of 25 s;
@@ -44,9 +49,10 @@ module bases, so a full `build_game.py` follows it.
   `-vulkan` yourself forces the path (and `Direct3DCreate9` returns NULL if
   the library is missing or refuses to initialize: the game reports "Failed
   to create D3D9!").
-- Library lookup (macOS; the iOS app links it statically): `P2_D3D9METAL`, then `<exe>/../Frameworks/libd3d9metal.dylib`
+- Library lookup (macOS; the iOS app links the fork statically): `P2_D3D9METAL`, then `<exe>/../Frameworks/libd3d9metal.dylib`
   (macOS app), `<exe>/Frameworks/` (iOS app), `<exe>/libd3d9metal.dylib`
-  (e.g. `build/`). `tools/make_app.py` copies it into the app's
+  (e.g. `build/`), then `libd3d9.dylib` in the same three directories.
+  `P2_D3D9METAL` may name either build. `tools/make_app.py` copies it into the app's
   `Contents/Frameworks` when `config/local.json` has
   `"d3d9metal_dylib": "/path/to/libd3d9metal.dylib"` (it links only system
   frameworks).
@@ -76,17 +82,89 @@ module bases, so a full `build_game.py` follows it.
   other: `P2_RENDERER=d3d9 python3 tools/discover_game.py [--game hl2]` adds them to
   the game's roots file (`config/game-roots.json`, `config/hl2-roots.json`).
 
+## Two library ABIs
+
+The bridge looks at the loaded library's exports: `d3d9metal_init` means
+the fork, `Direct3DCreate9` without `d3d9metal_init` means upstream. The
+`d3d9: … ready (…)` line says which.
+
+| | Fork (`libd3d9metal`) | Upstream (`libd3d9`, mtld3d main) |
+|---|---|---|
+| Entry points | `d3d9metal_init(host)`, `d3d9metal_Direct3DCreate9`, `Direct3DCreate9Ex` | `Direct3DCreate9`, `Direct3DCreate9Ex` |
+| HWND handed over | the `SDL_Window*`; the layer comes from `host->metal_layer` | the window's `SDL_MetalView` (an `NSView*`); the library adds its own Metal subview |
+| Settings | host table (vendor id, cache dir, display modes) and `MTLD3D_CONFIG` | `MTLD3D_CONFIG` (or `mtld3d.conf` next to the executable) only |
+| Guest lock | the library releases it around its waits (`blocking_begin/end`) | the bridge releases it around every library call |
+| Lock pointers | `alloc_app` memory, already in guest memory | the library's own memory, aliased into guest memory |
+| iOS | yes (linked statically) | no (no iOS build upstream) |
+
+With the upstream library:
+
+- Settings: the runtime puts these keys in front of `MTLD3D_CONFIG` before
+  the first `Direct3DCreate9` (a key you set there comes later and wins):
+  the same memory caps as the fork; `adapter.spoof=nvidia`, the counterpart
+  of the fork's vendor id (issue #20); `log.dir=<user_dir>/d3d9metal-logs`,
+  since mtld3d logs next to the executable by default, which may be inside
+  a signed app; and `shaderCache.enable=false` when the executable is inside
+  a `.app` bundle, with a line on stderr, since upstream writes
+  `mtld3d_shaders.bin` next to the executable and has no key to move it.
+  Outside an app (`build/`) the cache stays on. `P2_D3D9_VENDOR_ID` maps
+  to the spoofs upstream knows: `10de` to `nvidia`, `1002` to `amd`,
+  anything else to `none` (the real Apple identity); `P2_D3D9_DEVICE_ID`
+  and `P2_D3D9_CACHE` have no upstream counterpart.
+- Fullscreen: upstream refuses `Windowed = FALSE` (the host owns
+  fullscreen). The bridge creates or resets such a device windowed, with
+  `FullScreen_RefreshRateInHz` 0, and writes back the `Windowed` and refresh
+  rate the game asked for; the window itself goes fullscreen through SDL, as
+  on OpenGL. The gamma ramp then goes to the SDL window (see `SetGammaRamp`
+  below).
+- Guest lock: upstream's `CreateDevice`, `Reset`, `CreateAdditionalSwapChain`
+  and the device's last `Release`, called off the main thread, wait for the
+  main thread to do AppKit work. Here the main thread is a guest thread
+  that takes the guest lock, so every call into the library is made with
+  the guest lock released (`D3D9_HOST` in `d3d9_bridge.h`, emitted by
+  `tools/gen_d3d9.py` and used by the hand-written methods). Bridge state
+  (proxy table, event queries, lock aliases) is only touched before and
+  after a call, never across one: `d3d9_proxy` looks its entry up again
+  after the `GetType` call that types an abstract resource. Calls are then
+  no longer serialized by the guest lock: the library serializes them on a
+  device created with `D3DCREATE_MULTITHREADED`, and whether Source sets
+  that flag is not checked.
+  Native plugins (`native_plugin.c`) still run with the guest lock held.
+- Lock memory: `Lock`/`LockRect`/`LockBox` return the library's own
+  memory, outside the guest window, until upstream accepts a host-supplied
+  range ([athei/mtld3d#1248](https://github.com/athei/mtld3d/issues/1248)).
+  `runtime/d3d9_lock.c` maps the host pages covering the locked area into
+  guest memory with `vm_remap(copy = FALSE)`: the same physical pages, so
+  game writes, GPU reads and library readbacks see each other without a
+  copy. The area is sized from the lock's range, or from `GetDesc` /
+  `GetLevelDesc` (format, block size, rectangle or box; NV12/YV12 take
+  their chroma plane). An alias lives until the last `Unlock` of its
+  subresource, or the object's last `Release`. On the perf/lock-remap
+  prototype this cost 3.6 % against `alloc_app` (laser_over_goo, 1440p
+  MSAA 4: about 17 000 locks a second at 3.2 µs each).
+- What the upstream library does not get from the runtime: the display
+  modes (it enumerates CoreGraphics modes itself, see below), the shader
+  cache inside an app (off, see above), and the device id.
+- Display modes differ: the fork receives SDL's modes, below the notch
+  (`rt_sdl_notch_height` in `sdl_video.c`: a fullscreen SDL window on a
+  notched MacBook only gets the area below the menu bar). Upstream lists
+  CoreGraphics modes, full panel height: on a 14-inch MacBook Pro the
+  adapter mode reads 3024x1964, where SDL's desktop mode is announced shorter.
+  A fullscreen mode picked from that list may not match the window SDL
+  gives; not tried in game.
+
 ## How it works
 
 - `launcher.so -vulkan` creates its window with `SDL_WINDOW_VULKAN` and no GL
   context. `sdl_video.c` turns that into `SDL_WINDOW_METAL` and creates an
   `SDL_MetalView` on the main thread; its `CAMetalLayer` is handed to the
-  library through `D3D9MetalHost.metal_layer`. The library sets the layer's
+  fork library through `D3D9MetalHost.metal_layer`, the view itself to the
+  upstream library as the HWND (`rt_sdl_metal_view`). The library sets the layer's
   `drawableSize` itself (bounds × contentsScale) and resamples a back buffer
   of another size at present.
 - `Direct3DCreate9` (shim in `runtime/d3d9.c`) loads the library, calls
-  `d3d9metal_init` with the host services, then wraps the returned
-  `IDirect3D9*`.
+  `d3d9metal_init` with the host services (fork) or sets `MTLD3D_CONFIG`
+  (upstream), then wraps the returned `IDirect3D9*`.
 - Guest proxies are 16 bytes on the guest heap: `{guest vtable, tag, u64 host
   pointer}`. Each vtable slot is a dynamic import address
   (`"IDirect3DDevice9::SetRenderState"`); after the first call the import
@@ -142,7 +220,7 @@ module bases, so a full `build_game.py` follows it.
   Brightness slider works. The identity ramp leaves the display alone, and
   going back to it restores the display's own ramp.
 
-## What the native library must do (beyond `runtime/d3d9/d3d9metal.h`)
+## What the fork library must do (beyond `runtime/d3d9/d3d9metal.h`)
 
 1. Export `d3d9metal_init` and `d3d9metal_Direct3DCreate9` with C linkage.
    mtld3d copies the host table (only `cache_dir` and `modes` are borrowed;
@@ -204,10 +282,16 @@ module bases, so a full `build_game.py` follows it.
 - `make build/abi-smoke && ./build/abi-smoke`: the bridge against a fake
   library (`tests/checks_d3d9.c`), including COM identity across distinct
   interface pointers.
+- The upstream ABI against fake libraries: detection from exports, the
+  `MTLD3D_CONFIG` keys, the guest lock released around every call (a fake
+  `CreateDevice` waits for a thread that takes the guest lock, as libd3d9
+  waits for the main thread), and Lock aliasing.
 - With the real library:
   `P2_D3D9METAL=…/mtld3d/native/target/release/libd3d9metal.dylib ./build/abi-smoke`
+  (or upstream's `libd3d9.dylib`)
   also runs `d3d9_bridge_against_real_native_library`: the guest thunks
-  against mtld3d with no window (offscreen `CAMetalLayer`), the guest gate
+  against mtld3d with no window (offscreen `CAMetalLayer` for the fork, an
+  `NSView` outside any window for upstream), the guest gate
   held like a game thread. It prints the table above, draws a vs_2_0/ps_2_0
   triangle, reads it back with `GetRenderTargetData` + `LockRect` from guest
   memory, presents and releases everything to 0. Skipped without the
@@ -215,6 +299,15 @@ module bases, so a full `build_game.py` follows it.
 
 ## Not verified
 
+- The upstream library in game: only `abi-smoke` against it (offscreen
+  view, main thread) has run. Not checked: what Portal 2 and Half-Life 2
+  pass for `Windowed`; mouse events through upstream's subview (a plain
+  `NSView` added inside SDL's Metal view); the back buffer following the
+  view's size in Retina pixels where the runtime chose a window scale of 1;
+  `CreateDevice` or `Reset` from a thread other than the main thread; and a
+  host object freed by one thread's `Release` and reused by another
+  thread's creation before the first thread retires its proxy, which the
+  guest lock no longer rules out.
 - Retina: `metal_layer` reports the game's back buffer size (window points ×
   window scale), the same rule as the OpenGL path; mtld3d resamples to the
   layer's bounds × contentsScale if they differ. Fullscreen in Retina is not
