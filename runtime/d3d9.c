@@ -1192,8 +1192,14 @@ enum {
     s_clear = D3D9_SLOT_IDirect3DDevice9_Clear,
 };
 #define DEV_CALL(type, dev, slot, ...) ((type)D3D9_VTBL(dev)[slot])(dev, __VA_ARGS__)
+// Dessin du compteur F3 sur le tampon arrière, appels au périphérique
+// seulement (sans le verrou invité avec l'ABI amont). Le comptage
+// (fps_overlay_tick, compteurs non atomiques) reste sous le verrou invité.
+static void draw_overlay(void *dev);
 void rt_d3d9_draw_overlay(void *dev) {   // aussi appelé par tests/checks_d3d9.c
-    if (!fps_overlay_tick()) return;      // masqué : aucun appel au device
+    if (fps_overlay_tick()) draw_overlay(dev);   // masqué : aucun appel au device
+}
+static void draw_overlay(void *dev) {
     typedef int32_t (*GetBB)(void *, uint32_t, uint32_t, uint32_t, void **);
     typedef int32_t (*RT)(void *, uint32_t, void *);
     typedef int32_t (*GetRT)(void *, uint32_t, void **);
@@ -1354,7 +1360,7 @@ static int d3d9_present_call(CPU *c, const char *name, void *data) {
     if (m->name[9] == 'D') {   // IDirect3DDevice9::Present (pas la chaîne d'échange)
         void *device = self_of(c, m);
         rt_native_plugins_present(device);   // greffons natifs (native_plugin.c), verrou invité tenu
-        D3D9_HOST_VOID(rt_d3d9_draw_overlay(device));   // appels au périphérique seulement
+        if (fps_overlay_tick()) D3D9_HOST_VOID(draw_overlay(device));   // compté sous le verrou invité, dessiné sans
     }
     uint64_t ticket = ++presents_started;
     d3d9_call(c, name, data);
