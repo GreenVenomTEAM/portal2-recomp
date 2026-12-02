@@ -178,6 +178,21 @@ With the upstream library:
   reports `D3DERR_DEVICENOTRESET` only after a failed `Reset` or a failed
   back buffer resize, so that path should be rare. `CreateAdditionalSwapChain`
   is a tools path (Hammer), not used in game as far as we know.
+  The bridge's own waits have the same root cause. `find_settled` and the
+  `IUnknown` identity lookup wait for a marked `Release` by spinning with
+  `sched_yield` (guest lock released), without running the main thread's
+  queue. If a worker holds the device mutex while it waits for the main
+  thread (`Reset`, `CreateAdditionalSwapChain`), a second worker can mark
+  a group root and then block in its `Release` on that mutex (a non-final
+  `Release` is enough). The main thread, looking up an object of that group,
+  then spins forever and never runs the first worker's main-thread work.
+  Running the main queue while waiting looks possible: upstream reaches the
+  main thread with `dispatch_sync_f` on the main queue (`run_on_main_thread_sync`
+  in `unix/unix/src/metal/macdrv.rs`), and on the host main thread a
+  `CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true)` in the wait loop
+  would drain it. That run loop also delivers AppKit events to SDL in the
+  middle of a guest call, so it is not done here. It would not help when
+  the main thread blocks on the device mutex itself, the case above.
 - What the upstream library does not get from the runtime: the display
   modes (it enumerates CoreGraphics modes itself, see below), the shader
   cache inside an app (off, see above), and the device id.
