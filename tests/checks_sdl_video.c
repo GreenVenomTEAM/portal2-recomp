@@ -7,6 +7,9 @@
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
+#include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -352,6 +355,81 @@ RT_CHECK(sdl_video_notch_height) {
     // Zone visible absente ou incohérente : l'écran entier.
     assert(rt_sdl_notch_height(1169, 1169, 0, 38.0) == 1169);
     assert(rt_sdl_notch_height(1169, 1169, 1169, 38.0) == 1169);
+}
+
+// Synthetic focus clicks: mouse-downs with a clickCount of 0 go to the AppKit
+// class, which makes the window key, not to SDL's; real clicks and mouse-ups (a
+// real right-button one can have a clickCount of 0) go to SDL. Test classes that
+// count their -sendEvent: calls stand in for NSApplication and SDL3Application.
+// A press SDL pushes during the AppKit call counts as synthetic.
+static unsigned events_sent, appkit_sent, appkit_saw_synthetic_press;
+static void count_send_event(id self, SEL selector, id event) { (void)self; (void)selector; (void)event; ++events_sent; }
+static void count_appkit_send_event(id self, SEL selector, id event) {
+    (void)self; (void)selector; (void)event;
+    SDL_Event press = {.type = SDL_MOUSEBUTTONDOWN};   // what SDL's view would push here
+    press.button.button = SDL_BUTTON_LEFT;
+    appkit_saw_synthetic_press += rt_sdl_from_synthetic_click(&press);
+    ++appkit_sent;
+}
+static id mouse_event(unsigned long type, long clicks) {
+    typedef struct { double x, y; } Point;
+    return ((id (*)(id, SEL, unsigned long, Point, unsigned long, double, long, id, long, long, float))objc_msgSend)(
+        (id)objc_getClass("NSEvent"),
+        sel_registerName("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+        type, (Point){10, 10}, 0, 0.0, 0, (id)0, 0, clicks, 1.0f);
+}
+RT_CHECK(sdl_video_ignores_synthetic_focus_clicks) {
+    assert(rt_sdl_synthetic_focus_click(1, 0) && rt_sdl_synthetic_focus_click(3, 0) && rt_sdl_synthetic_focus_click(25, 0));
+    assert(!rt_sdl_synthetic_focus_click(1, 1) && !rt_sdl_synthetic_focus_click(3, 2));
+    assert(!rt_sdl_synthetic_focus_click(2, 0) && !rt_sdl_synthetic_focus_click(4, 0) && !rt_sdl_synthetic_focus_click(5, 0));
+
+    if (!objc_getClass("NSEvent")) dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_LAZY);
+    assert(objc_getClass("NSEvent"));
+    Class appkit = objc_allocateClassPair(objc_getClass("NSObject"), "P2CheckAppKit", 0);
+    assert(appkit && class_addMethod(appkit, sel_registerName("sendEvent:"), (IMP)count_appkit_send_event, "v@:@"));
+    objc_registerClassPair(appkit);
+    Class app = objc_allocateClassPair(appkit, "P2CheckApplication", 0);
+    assert(app && class_addMethod(app, sel_registerName("sendEvent:"), (IMP)count_send_event, "v@:@"));
+    objc_registerClassPair(app);
+    // No override (NSApp created before SDL) or no superclass method: nothing is
+    // wrapped, or the clicks would never reach AppKit.
+    Class inherits = objc_allocateClassPair(appkit, "P2CheckPlainApplication", 0);
+    objc_registerClassPair(inherits);
+    assert(rt_sdl_filter_synthetic_clicks(inherits) == 0);
+    assert(rt_sdl_filter_synthetic_clicks(objc_getClass("NSApplication")) == 0);
+    assert(rt_sdl_filter_synthetic_clicks(app) == 1);
+    assert(rt_sdl_filter_synthetic_clicks(app) == 0);   // only once
+    id instance = class_createInstance(app, 0);
+    const struct { unsigned long type; long clicks; unsigned to_sdl; } cases[] = {
+        {1, 0, 0}, {1, 1, 1}, {2, 0, 1}, {3, 0, 0}, {3, 2, 1}, {4, 0, 1}, {25, 0, 0}, {25, 1, 1},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        id event = mouse_event(cases[i].type, cases[i].clicks);
+        assert(event);
+        unsigned sdl = events_sent, plain = appkit_sent, seen = appkit_saw_synthetic_press;
+        ((void (*)(id, SEL, id))objc_msgSend)(instance, sel_registerName("sendEvent:"), event);
+        assert(events_sent - sdl == cases[i].to_sdl && appkit_sent - plain == !cases[i].to_sdl);
+        assert(appkit_saw_synthetic_press - seen == !cases[i].to_sdl);   // pushed during AppKit: synthetic
+    }
+    SDL_Event pressed = {.type = SDL_MOUSEBUTTONDOWN};
+    pressed.button.button = SDL_BUTTON_LEFT;
+    assert(!rt_sdl_from_synthetic_click(&pressed));   // outside the AppKit call: not synthetic
+
+    // Left button pressed in SDL by the click: its press, then its release (once
+    // each), and its state are hidden; nothing else is.
+    SDL_Event down = {.type = SDL_MOUSEBUTTONDOWN}, up = {.type = SDL_MOUSEBUTTONUP}, motion = {.type = SDL_MOUSEMOTION};
+    down.button.button = up.button.button = SDL_BUTTON_LEFT;
+    SDL_Event right = down; right.button.button = SDL_BUTTON_RIGHT;
+    rt_sdl_note_synthetic_click(SDL_BUTTON_LMASK);
+    assert(rt_sdl_synthetic_buttons() == SDL_BUTTON_LMASK);
+    assert(rt_sdl_from_synthetic_click(&down) && !rt_sdl_from_synthetic_click(&right) && !rt_sdl_from_synthetic_click(&motion));
+    rt_sdl_synthetic_click_consumed(&down);
+    assert(!rt_sdl_from_synthetic_click(&down) && rt_sdl_synthetic_buttons() == SDL_BUTTON_LMASK);
+    assert(rt_sdl_from_synthetic_click(&up));
+    rt_sdl_synthetic_click_consumed(&up);
+    assert(!rt_sdl_from_synthetic_click(&up) && rt_sdl_synthetic_buttons() == 0);
+    rt_sdl_note_synthetic_click(0);   // no button seen by SDL (windowed): nothing hidden
+    assert(!rt_sdl_from_synthetic_click(&down) && !rt_sdl_from_synthetic_click(&up));
 }
 
 // P2_FRAME_TIMES : SDL_GL_SwapWindow écrit une ligne « g » par échange (même

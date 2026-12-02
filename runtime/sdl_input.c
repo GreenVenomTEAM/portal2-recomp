@@ -202,6 +202,7 @@ int rt_input_logging(void);   // P2_INPUT_LOG, défini plus bas
 static int watch_trampoline(void *opaque, SDL_Event *event) {
     Watch *w = opaque;
     if (!rt_sdl_event_is_sdl2(event->type)) return 1;   // inconnu de SDL2 : invisible pour l'invité
+    if (rt_sdl_from_synthetic_click(event)) return 1;    // synthetic focus click (sdl_video.c)
     log_input_event(event);   // le jeu peut consommer les entrées par observateur plutôt que par PollEvent
     CPU *c = rt_shim_cpu();
     if (!c) {
@@ -379,6 +380,19 @@ static int nudge_event(SDL_Event *e) {
     return 1;
 }
 
+// Drops a button event from a synthetic focus click (sdl_video.c).
+static int synthetic_click_event(const SDL_Event *e) {
+    if (!rt_sdl_from_synthetic_click(e)) return 0;
+    rt_sdl_synthetic_click_consumed(e);
+    if (rt_input_logging())
+        fprintf(stderr, "[input] %u mouse %s button %d from a synthetic focus click: hidden\n", SDL_GetTicks(),
+                e->type == SDL_MOUSEBUTTONDOWN ? "down" : "up", e->button.button);
+    return 1;
+}
+// SDL_GetMouseState buttons as the game sees them: without those a synthetic
+// focus click still holds.
+uint32_t rt_sdl_game_mouse_buttons(uint32_t buttons) { return buttons & ~rt_sdl_synthetic_buttons(); }
+
 static void poll_into(CPU *c, uint32_t guest, int *got) {
     SDL_Event event;
     if (!guest) {
@@ -412,7 +426,8 @@ static void poll_into(CPU *c, uint32_t guest, int *got) {
     uint32_t now = SDL_GetTicks();
     if (!(*got = nudge_event(&event)) && !(*got = rt_touch_shaper_pop(&touch_shaper, now, &event)))
         while ((*got = SDL_PollEvent(&event)) &&
-               (!rt_sdl_event_is_sdl2(event.type) || rt_touch_shaper_hold(&touch_shaper, &event, now))) {}
+               (!rt_sdl_event_is_sdl2(event.type) || synthetic_click_event(&event) ||
+                rt_touch_shaper_hold(&touch_shaper, &event, now))) {}
     log_controller_state();
     // F3 : compteur d'images hôte (fps_overlay.c). La touche reste transmise au
     // jeu, qui ne l'associe à rien par défaut.
@@ -482,7 +497,7 @@ static int sdl_input_shim(CPU *c, const char *name) {
     } else if (!strcmp(n, "GetMouseState")) {
         uint32_t px = rt_arg32(c, 0), py = rt_arg32(c, 1);
         int x, y;
-        c->eax = SDL_GetMouseState(&x, &y);
+        c->eax = rt_sdl_game_mouse_buttons(SDL_GetMouseState(&x, &y));
         if (rt_input_logging()) {
             static int lx = -1, ly = -1; static uint32_t lb;
             if (x != lx || y != ly || c->eax != lb)
