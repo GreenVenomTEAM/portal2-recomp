@@ -153,11 +153,22 @@ static uint32_t block_bytes(uint32_t format, uint32_t *side) {
 
 // Longueur de la zone verrouillée, du premier octet rendu au dernier :
 // rows lignes (de blocs) de pitch octets, la dernière réduite à sa largeur.
-static size_t rect_length(uint32_t format, uint32_t pitch, uint32_t width, uint32_t height, const int32_t *rect) {
-    // YUV planaires : plan de luminance puis chrominance (moitié de sa taille) ;
-    // zone entière quel que soit le rectangle.
-    if (format == FMT_NV12 || format == FMT_YV12) return (size_t)pitch * height * 3 / 2;
+// Disposition de mtld3d (texture_staging::level_lock_layout, planar_yuv) :
+// - ATI2 en LockRect (rect_lock) : un octet par texel, lignes de texels, le
+//   pointeur d'un sous-rectangle à y * pitch + x (format::locks_byte_per_texel) ;
+//   LockBox garde les lignes de blocs.
+// - NV12 / YV12 : luminance puis ceil(height / 2) lignes de chrominance au même
+//   pitch, une seule allocation ; un sous-rectangle (aligné 2×2, pool DEFAULT)
+//   pointe à top * pitch + left et la zone court jusqu'à la fin de l'allocation.
+static size_t rect_length(uint32_t format, uint32_t pitch, uint32_t width, uint32_t height, const int32_t *rect,
+                          int texel_ati2) {
+    uint32_t left = rect ? (uint32_t)rect[0] : 0, top = rect ? (uint32_t)rect[1] : 0;
+    if (format == FMT_NV12 || format == FMT_YV12) {
+        size_t total = (size_t)pitch * (height + (height + 1) / 2), offset = (size_t)top * pitch + left;
+        return total > offset ? total - offset : 1;
+    }
     uint32_t side, bytes = block_bytes(format, &side);
+    if (format == FMT_ATI2 && texel_ati2) side = 1, bytes = 1;
     if (!bytes) {
         // Format inconnu : lignes entières sans rectangle (la mémoire du
         // niveau en a au moins autant) ; avec un rectangle, quatre octets
@@ -167,7 +178,6 @@ static size_t rect_length(uint32_t format, uint32_t pitch, uint32_t width, uint3
         if (!rect) return (size_t)pitch * (height ? height : 1);
         bytes = 4;
     }
-    uint32_t left = rect ? (uint32_t)rect[0] : 0, top = rect ? (uint32_t)rect[1] : 0;
     uint32_t right = rect ? (uint32_t)rect[2] : width, bottom = rect ? (uint32_t)rect[3] : height;
     if (right <= left || bottom <= top) return 1;
     uint32_t rows = (bottom - top + side - 1) / side, row = (right - left + side - 1) / side * bytes;
@@ -236,9 +246,11 @@ static void rect_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint3
                       int32_t hr, const D3d9HostLocked *locked) {
     uint32_t guest = 0;
     if (hr >= 0 && locked->pBits) {
+        // La taille ne sert qu'à un alias (desc n'est lue que pour lui).
         const int32_t *rect = g_rect ? (const int32_t *)d3d9_in(c, g_rect, 16) : NULL;
-        guest = guest_view(c, self, sub, locked->pBits,
-                           rect_length(desc->Format, (uint32_t)locked->Pitch, desc->Width, desc->Height, rect));
+        size_t length = needs_alias(hr, locked->pBits)
+            ? rect_length(desc->Format, (uint32_t)locked->Pitch, desc->Width, desc->Height, rect, 1) : 0;
+        guest = guest_view(c, self, sub, locked->pBits, length);
     }
     note_lock(hr, self, sub);
     if (g_locked) {
@@ -300,14 +312,16 @@ void d3d9_manual_IDirect3DSurface9_UnlockRect(CPU *c, void *self, uint32_t a) {
 static void box_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint32_t g_box, const VolumeDesc *desc,
                      int32_t hr, const D3d9HostLocked *locked) {
     uint32_t guest = 0;
-    if (hr >= 0 && locked->pBits) {
+    if (hr >= 0 && locked->pBits && needs_alias(hr, locked->pBits)) {
         const uint32_t *box = g_box ? (const uint32_t *)d3d9_in(c, g_box, 24) : NULL;   // Left Top Right Bottom Front Back
         int32_t rect[4] = {box ? (int32_t)box[0] : 0, box ? (int32_t)box[1] : 0, box ? (int32_t)box[2] : (int32_t)desc->Width,
                            box ? (int32_t)box[3] : (int32_t)desc->Height};
         uint32_t depth = box ? (box[5] > box[4] ? box[5] - box[4] : 1) : (desc->Depth ? desc->Depth : 1);
         size_t length = (size_t)(uint32_t)locked->SlicePitch * (depth - 1) +
-                        rect_length(desc->Format, (uint32_t)locked->Pitch, desc->Width, desc->Height, rect);
+                        rect_length(desc->Format, (uint32_t)locked->Pitch, desc->Width, desc->Height, rect, 0);
         guest = guest_view(c, self, sub, locked->pBits, length);
+    } else if (hr >= 0 && locked->pBits) {
+        guest = guest_view(c, self, sub, locked->pBits, 0);
     }
     note_lock(hr, self, sub);
     if (g_locked) {

@@ -14,6 +14,7 @@ void rt_d3d9_draw_overlay(void *dev);
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -1502,6 +1503,79 @@ RT_CHECK(d3d9_lock_aliases_host_memory) {
     rt_free(args); rt_free(out); rt_free(rect); rt_free(locked);
     rt_guest_leave();
     free(vb.bits); free(tex.bits);
+    up_teardown();
+}
+
+// Tailles d'alias selon la disposition de mtld3d : ATI2 verrouillé en un octet
+// par texel (lignes de texels), NV12 avec ceil(h / 2) lignes de chrominance.
+// La mémoire du niveau finit sur une limite de page suivie d'une page non
+// projetée : un alias trop long échoue (vm_remap), un alias trop court laisse
+// le dernier octet hors de la vue invitée.
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostSurface;
+static int32_t hs_desc(HostSurface *self, uint32_t *desc) {
+    memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+}
+static int32_t hs_lock(HostSurface *self, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
+    locked->Pitch = (int32_t)self->pitch;
+    locked->pBits = self->bits + (rect ? (size_t)rect[1] * self->pitch + (size_t)rect[0] : 0);
+    return 0;
+}
+static int32_t hs_unlock(HostSurface *self) { (void)self; return 0; }
+static uint8_t *guarded(size_t length, void **region, size_t *region_size) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), body = (length + page - 1) / page * page;
+    *region_size = body + page;
+    uint8_t *r = mmap(NULL, *region_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(r != MAP_FAILED);
+    assert(!munmap(r + body, page));   // page de garde non projetée
+    *region = r; *region_size = body;
+    return r + body - length;          // la fin de la zone tombe sur la garde
+}
+static void lock_last_byte(CPU *c, HostSurface *surface, const int32_t *rect, size_t extent) {
+    uint32_t args = rt_alloc(16), locked = rt_alloc(8), g_rect = 0;
+    if (rect) { g_rect = rt_alloc(16); for (int i = 0; i < 4; ++i) W32(g_rect + 4 * i, (uint32_t)rect[i]); }
+    W32(args, locked); W32(args + 4, g_rect); W32(args + 8, 0);
+    d3d9_manual_IDirect3DSurface9_LockRect(c, surface, args);
+    uint32_t bits = R32(locked + 4);
+    assert(c->eax == 0 && bits >= RT_VM_BEGIN && bits < RT_VM_END);
+    size_t offset = rect ? (size_t)rect[1] * surface->pitch + (size_t)rect[0] : 0;
+    W8(bits + (uint32_t)(extent - offset - 1), 0x5a);   // dernier octet de la zone, vu par le jeu
+    assert(surface->bits[extent - 1] == 0x5a);
+    surface->bits[extent - 1] = 0;
+    d3d9_manual_IDirect3DSurface9_UnlockRect(c, surface, args);
+    assert(c->eax == 0);
+    rt_free(args); rt_free(locked); if (g_rect) rt_free(g_rect);
+}
+RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    static void *surface_vtbl_host[17];
+    surface_vtbl_host[12] = (void *)hs_desc; surface_vtbl_host[13] = (void *)hs_lock; surface_vtbl_host[14] = (void *)hs_unlock;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), region_size;
+    void *region;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t before = rt_vm_mapped_bytes();
+
+    // ATI2 1024x1024 : pitch 1024 (largeur arrondie à 4), 1024 lignes de texels = 1 Mio.
+    HostSurface ati2 = {surface_vtbl_host, NULL, 1024, 1024, 1024, 0x32495441};
+    size_t ati2_size = (size_t)ati2.pitch * ati2.height;
+    ati2.bits = guarded(ati2_size, &region, &region_size);
+    lock_last_byte(&c, &ati2, NULL, ati2_size);
+    lock_last_byte(&c, &ati2, (const int32_t[]){1016, 1016, 1024, 1024}, ati2_size);
+    assert(!munmap(region, region_size));
+
+    // NV12 de hauteur impaire : 33 lignes de luminance + 17 de chrominance. Le
+    // pitch de deux pages rend la demi-ligne perdue visible (une page entière).
+    HostSurface nv12 = {surface_vtbl_host, NULL, (uint32_t)(2 * page), 64, 33, 0x3231564e};
+    size_t nv12_size = (size_t)nv12.pitch * (33 + 17);
+    nv12.bits = guarded(nv12_size, &region, &region_size);
+    lock_last_byte(&c, &nv12, NULL, nv12_size);
+    lock_last_byte(&c, &nv12, (const int32_t[]){2, 2, 64, 32}, nv12_size);   // pointeur décalé : zone jusqu'à la fin, pas au-delà
+    assert(!munmap(region, region_size));
+
+    assert(rt_vm_mapped_bytes() == before);
+    rt_guest_leave();
     up_teardown();
 }
 
