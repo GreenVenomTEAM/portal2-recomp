@@ -397,7 +397,9 @@ Portal 2 and have Portal Stories: Mel on Steam**; nothing from Valve or Prism
 Studios is in this repository.
 
 Install Portal Stories: Mel with Steam (or `download_depot 317400 317401`,
-about 8.6 GB) and fetch its Linux engine binaries with
+about 8.6 GB: that depot lacks `portal2/`, `portal2_dlc2/` and `platform/`,
+which `setup.sh` then takes from your Portal 2 data) and fetch its Linux
+engine binaries with
 `download_depot 317400 317404` (about 90 MB). Wait for “Depot download
 complete”, then tick it in the installer or run `./setup.sh --game mel`.
 `setup.sh` also fetches Debian bullseye's i386 `libstdc++.so.6` and

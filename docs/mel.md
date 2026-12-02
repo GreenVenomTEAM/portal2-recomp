@@ -21,7 +21,13 @@ Mel's game data and its Linux binaries (two separate downloads):
 1. Install *Portal Stories: Mel* with Steam, or open the Steam console
    (`open steam://open/console`) and type `download_depot 317400 317401` (about
    8.6 GB) to download its game data (which also contains `portal_stories/bin/*.so`).
-   Wait for "Depot download complete".
+   Wait for "Depot download complete". That depot only has `portal_stories/`:
+   Mel also mounts `portal2/`, `portal2_dlc2/` and `platform/`, which a Steam
+   install of Mel has. When they are missing, `setup.sh` takes them from your
+   Portal 2 game data (Steam install or depot 621): it builds
+   `deps/mel-game-root`, a folder of links to Mel's data and to those three
+   Portal 2 folders, and uses it as Mel's game folder. Portal 2's data is then
+   required.
 2. Open the Steam console and type `download_depot 317400 317404` (about 90 MB)
    for the Linux engine binaries. Wait for "Depot download complete".
 3. Tick Portal Stories Mel in the Natif Installer, or run
@@ -35,7 +41,9 @@ Mel's game data and its Linux binaries (two separate downloads):
 What differs from the Portal 2 install: `setup.sh` downloads Valve's
 `libsteam_api.dylib` from Steamworks.NET 20.1.0 (same as Portal 2), plus two
 Debian bullseye i386 packages (`libstdc++6` and `libgcc-s1`, SHA-256 verified)
-for `libstdc++.so.6` and `libgcc_s.so.1`, builds in `build/mel` (about 15
+for `libstdc++.so.6` and `libgcc_s.so.1` (only when Mel is selected and the
+libraries are not already there; from deb.debian.org, else from the dated
+copy on snapshot.debian.org, `archive/debian/20210111T024320Z`, the same files), builds in `build/mel` (about 15
 minutes the first time; other games' builds are left alone), and creates
 `~/Applications/Portal Stories Mel Natif.app` (converting `portal2.ico` to
 `.icns` with `sips`). Open Steam with your account, then open the app.
@@ -71,7 +79,8 @@ minutes the first time; other games' builds are left alone), and creates
   the i386 flat functions of Mel's own `libsteam_api.so`, cross-checks their
   stack word counts against Steamworks.NET 20.1.0 signatures, and calls each
   slot directly on the host interface object returned by `steamclient.dylib`
-  ([steam.md](steam.md)).
+  ([steam.md](steam.md)). The extracted slots and word counts are kept in
+  `config/steam-sdk1.40-slots.json`, so the table regenerates without Mel.
 - **12-byte D3D9 vertex elements**: the 2021 Linux DXVK-native headers compiled
   into Mel's `shaderapivk.so` define `WORD` as 32 bits, making
   `D3DVERTEXELEMENT9` 12 bytes (`Stream` and `Offset` as `uint32_t`).
@@ -81,8 +90,12 @@ minutes the first time; other games' builds are left alone), and creates
   executable sections (`BINK*`) containing inline jump tables that throw
   `objdump`'s linear sweep out of step. `tools/elfprep.py` collects `data_ptrs`
   across all executable code sections, `LazyInsns._resync` in `tools/lift.py`
-  re-decodes missed function entries on demand, and `config/mel-roots.json`
-  lists the remaining Bink code-pointer entries.
+  re-decodes missed function entries on demand. Together they find 52 of the
+  100 entries first listed by hand. `config/mel-roots.json` keeps the other 48
+  (24 in `engine.so`, 24 in `valve_avi.so`): Bink functions whose address is
+  only written as an immediate in its non-PIC code, through `R_386_RELATIVE`
+  relocations located in `.text`, which `elfprep.py` does not collect (it only
+  keeps relocations outside code).
 - **Additional runtime shims**: FreeType `FT_Bitmap_New`/`Convert`/`Done`
   (`runtime/fonts.c`), fortified `__recv_chk`, `__wcscpy_chk`, `__wcsncat_chk`,
   and `_IO_getc`/`_IO_putc`.
