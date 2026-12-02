@@ -29,7 +29,12 @@ emulator. `setup.sh` downloads that dylib inside the Steamworks.NET package
   each interface's vtable slots from the i386 flat functions of Mel's own
   `libsteam_api.so` (`disassemble_i386`, cross-checking stack word counts
   against Steamworks.NET 20.1.0 signatures) and calls the host object's slot
-  directly. `SteamClient017::GetISteamUnifiedMessages` (slot 24, removed from
+  directly. Those slots and word counts are recorded in
+  `config/steam-sdk1.40-slots.json`: `gen_steam.py` refreshes the file when
+  given the library (`--mel-steam-api`, or Mel's `linux_root` in
+  `config/local.json`) and reads it otherwise, so Portal 2's interfaces can be
+  regenerated without owning Mel; both paths give the same table.
+  `SteamClient017::GetISteamUnifiedMessages` (slot 24, removed from
   newer SDKs) and `SteamUtils009::GetCSERIPPort` (slot 7) are handled in
   `virtual_bridge`.
 - **iPhone**: there is no Steam client. `runtime/ios/steam_stub.c` answers the

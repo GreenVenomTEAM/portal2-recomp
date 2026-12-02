@@ -75,6 +75,11 @@ SOURCES = [
 GUEST_SOURCES = [
     ('mel', VERSIONS_MEL),   # Portal Stories: Mel, SDK 1.40
 ]
+# What disassemble_i386() extracts from Mel's libsteam_api.so for VERSIONS_MEL (for each flat
+# function: vtable slot and 4-byte stack words), kept in the repository so that the table can be
+# regenerated without Mel. Refreshed whenever the library is given.
+MEL_SLOTS = ROOT / 'config/steam-sdk1.40-slots.json'
+
 # Scalaires C# -> (type C, octets sur la pile i386).
 SCALARS = {'int': ('int32_t', 4), 'uint': ('uint32_t', 4), 'short': ('int16_t', 4), 'ushort': ('uint16_t', 4),
            'byte': ('uint8_t', 4), 'sbyte': ('int8_t', 4), 'bool': ('bool', 4), 'long': ('int64_t', 8),
@@ -409,14 +414,15 @@ def plan_method(flat, method, ret, params, wrapper, types, gprs, slot, structs=N
 
 def generate(sources, guest_sources=()):
     """sources: [(dossier du paquet, dylib, {classe: version})], dans l'ordre de priorité ;
-    guest_sources: [(dossier du paquet, libsteam_api.so i386, {classe: version})]."""
+    guest_sources: [(dossier du paquet, {fonction flat: (slot, mots de pile)}, {classe: version})]
+    (guest_slots() ou MEL_SLOTS)."""
     methods, interfaces, stats = [], [], {}
     for pkg, dylib, versions in sources:
         wanted = {k: v for k, v in versions.items() if v not in {i[0] for i in interfaces}}
         generate_source(pkg, dylib, wanted, methods, interfaces, stats, direct=bool(interfaces))
-    for pkg, elf, versions in guest_sources:
+    for pkg, slots, versions in guest_sources:
         wanted = {k: v for k, v in versions.items() if v not in {i[0] for i in interfaces}}
-        generate_source(pkg, None, wanted, methods, interfaces, stats, direct=True, guest_elf=elf)
+        generate_source(pkg, None, wanted, methods, interfaces, stats, direct=True, guest_slots=slots)
     return emit(methods, interfaces), stats, methods
 
 
@@ -432,11 +438,26 @@ def i386_words(params, types):
     return words
 
 
-def generate_source(pkg, dylib, versions, methods, interfaces, stats, direct, guest_elf=None):
+def guest_slots(elf, versions):
+    """Flat functions of the interfaces in `versions` -> (slot, stack words), from an i386 library."""
+    prefixes = tuple(f'SteamAPI_{klass}_' for klass in versions)
+    return {name: value for name, value in sorted(disassemble_i386(elf).items()) if name.startswith(prefixes)}
+
+
+def write_slots(path, slots, source):
+    data = {'source': source, 'functions': {name: list(value) for name, value in sorted(slots.items())}}
+    path.write_text(json.dumps(data, indent=1) + '\n')
+
+
+def read_slots(path):
+    return {name: tuple(value) for name, value in json.loads(path.read_text())['functions'].items()}
+
+
+def generate_source(pkg, dylib, versions, methods, interfaces, stats, direct, guest_slots=None):
     files = sdk_files(pkg)
     types = typedefs(files)
     structs = struct_sizes(files, types)
-    guest_words = disassemble_i386(guest_elf) if guest_elf else None
+    guest_words = guest_slots
     slots = {f: (slot, None) for f, (slot, _) in guest_words.items()} if guest_words else disassemble(dylib)[0]
     natives = native_methods(files)
     wrappers = wrapper_returns(files)
@@ -539,15 +560,20 @@ def main():
     parser.add_argument('--out', type=Path, default=ROOT / 'runtime/steam_generated.c')
     parser.add_argument('--mel-steam-api', type=Path,
                         help='libsteam_api.so of Portal Stories: Mel (bin/ of its Linux depot 317404); '
-                             'default: linux_root of the "mel" game in config/local.json')
+                             'default: linux_root of the "mel" game in config/local.json. Optional: without it '
+                             f'the slots come from {MEL_SLOTS.relative_to(ROOT)}, which it refreshes')
     args = parser.parse_args()
     sources = [(args.downloads / name / 'pkg', args.downloads / name / 'steam_api.bundle/Contents/MacOS/libsteam_api.dylib',
                 versions) for name, versions in SOURCES]
     mel = args.mel_steam_api or mel_steam_api()
-    if not mel or not Path(mel).is_file():
-        raise SystemExit('libsteam_api.so of Portal Stories: Mel not found: pass --mel-steam-api '
-                         '(download_depot 317400 317404, then <depot>/bin/libsteam_api.so)')
-    guest_sources = [(args.downloads / SOURCES[0][0] / 'pkg', Path(mel), versions) for _, versions in GUEST_SOURCES]
+    if mel and Path(mel).is_file():
+        slots = guest_slots(Path(mel), VERSIONS_MEL)
+        write_slots(MEL_SLOTS, slots, "Portal Stories: Mel's bin/libsteam_api.so (Linux depot 317404), SDK 1.40")
+    elif args.mel_steam_api:
+        raise SystemExit(f'{args.mel_steam_api}: not found')
+    else:
+        slots = read_slots(MEL_SLOTS)
+    guest_sources = [(args.downloads / SOURCES[0][0] / 'pkg', slots, versions) for _, versions in GUEST_SOURCES]
     code, stats, methods = generate(sources, guest_sources)
     args.out.write_text(code)
     total = sum(s[0] for s in stats.values()); done = sum(s[1] for s in stats.values())

@@ -4,6 +4,7 @@ sources, so that no SDK download is needed."""
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -72,6 +73,30 @@ class DisassembleI386(unittest.TestCase):
         self.assertEqual(got['SteamAPI_ISteamUser_BLoggedOn'], (1, 1))
         self.assertEqual(got['SteamAPI_ISteamGameServer_EnableHeartbeats'], (39, 2))
         self.assertEqual(got['SteamAPI_ISteamUserStats_SetStat0'], (4, 4))
+
+
+class MelSlotsFile(unittest.TestCase):
+    """The SDK 1.40 slots of Portal Stories: Mel are kept in config/, so that the table can be
+    regenerated without Mel's libsteam_api.so."""
+
+    def test_guest_slots_keeps_only_the_wanted_interfaces(self):
+        found = {'SteamAPI_ISteamUser_BLoggedOn': (1, 1), 'SteamAPI_ISteamApps_BIsLowViolence': (5, 1)}
+        with mock.patch.object(gen_steam, 'disassemble_i386', return_value=found):
+            got = gen_steam.guest_slots(Path('fake.so'), {'ISteamUser': 'SteamUser019'})
+        self.assertEqual(got, {'SteamAPI_ISteamUser_BLoggedOn': (1, 1)})
+
+    def test_slots_file_round_trip(self):
+        slots = {'SteamAPI_ISteamUser_BLoggedOn': (1, 1), 'SteamAPI_ISteamUserStats_SetStat0': (4, 4)}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'slots.json'
+            gen_steam.write_slots(path, slots, 'test')
+            self.assertEqual(gen_steam.read_slots(path), slots)
+
+    def test_committed_slots_cover_every_mel_interface(self):
+        slots = gen_steam.read_slots(gen_steam.MEL_SLOTS)
+        for klass in gen_steam.VERSIONS_MEL:
+            self.assertTrue(any(name.startswith(f'SteamAPI_{klass}_') for name in slots), klass)
+        self.assertTrue(all(len(value) == 2 and value[0] >= 0 and value[1] >= 1 for value in slots.values()))
 
 
 if __name__ == '__main__':
