@@ -115,8 +115,13 @@ With the upstream library:
   fullscreen). The bridge creates or resets such a device windowed, with
   `FullScreen_RefreshRateInHz` 0, and writes back the `Windowed` and refresh
   rate the game asked for; the window itself goes fullscreen through SDL, as
-  on OpenGL. The gamma ramp then goes to the SDL window (see `SetGammaRamp`
-  below).
+  on OpenGL. `CreateDeviceEx` and `ResetEx` then get no
+  `D3DDISPLAYMODEEX` (upstream's `ResetEx` refuses a windowed request that
+  names a mode; the `fsmode` kind in `tools/gen_d3d9.py`). The state the
+  game asked for is kept per device and per additional swap chain;
+  `GetPresentParameters` on the implicit swap chain reads its device's
+  (through `GetDevice`). The gamma ramp then goes to the SDL window (see
+  `SetGammaRamp` below).
 - Guest lock: upstream's `CreateDevice`, `Reset`, `CreateAdditionalSwapChain`
   and the device's last `Release`, called off the main thread, wait for the
   main thread to do AppKit work. Here the main thread is a guest thread
@@ -125,10 +130,14 @@ With the upstream library:
   `tools/gen_d3d9.py` and used by the hand-written methods). Bridge state
   (proxy table, event queries, lock aliases) is only touched before and
   after a call, never across one: `d3d9_proxy` looks its entry up again
-  after the `GetType` call that types an abstract resource, and waits while
-  another thread is inside the `Release` of the same host object (a final
-  `Release` lets the library reuse the address). The requested fullscreen
-  state is published only when the call succeeds. Calls are then
+  after the `GetType` call that types an abstract resource. `Release` marks
+  the root of the group a final `Release` would destroy (a texture and its
+  levels, an object and its other interface pointers), and `d3d9_proxy` and
+  the `IUnknown` identity lookup wait while an entry or one of its
+  ancestors is marked: a final `Release` lets the library reuse any address
+  of the group. The requested fullscreen state is published only when the
+  call succeeds. The F3 overlay counts its frame under the guest lock and
+  draws without it. Calls are then
   no longer serialized by the guest lock: the library serializes them on a
   device created with `D3DCREATE_MULTITHREADED`, and whether Source sets
   that flag is not checked.
@@ -140,12 +149,35 @@ With the upstream library:
   guest memory with `vm_remap(copy = FALSE)`: the same physical pages, so
   game writes, GPU reads and library readbacks see each other without a
   copy. The area is sized from the lock's range, or from `GetDesc` /
-  `GetLevelDesc` (format, block size, rectangle or box; NV12/YV12 take
-  their chroma plane). An alias lives until the last `Unlock` of its
+  `GetLevelDesc` (format, block size, rectangle or box) with upstream's
+  layout (`texture_staging::level_lock_layout`): an ATI2 `LockRect` is one
+  byte per texel over texel rows; NV12/YV12 hold `ceil(height / 2)` chroma
+  rows after the luma plane at the same pitch, and a sub-rectangle runs to
+  the end of that allocation. An alias lives until the last `Unlock` of its
   subresource, or the object's last `Release` (texture levels retired with
-  their container included). On the perf/lock-remap
+  their container included). A level locked through its texture and
+  unlocked through its surface (or the reverse) is the same subresource:
+  the unmatched `Unlock` finds it through the container the bridge
+  recorded and `GetSurfaceLevel` / `GetVolumeLevel` / `GetCubeMapSurface`. On the perf/lock-remap
   prototype this cost 3.6 % against `alloc_app` (laser_over_goo, 1440p
   MSAA 4: about 17 000 locks a second at 3.2 µs each).
+- Known risk, not handled: upstream's `CreateDevice`, `Reset` and
+  `CreateAdditionalSwapChain`, called off the main thread, hold the
+  device's API mutex while they wait for the main thread. If the main guest
+  thread then calls into the same device, it blocks on that mutex and both
+  wait forever, guest lock or not. Whether Portal 2 can do this cannot be
+  told from this repository (the engine is only here as the lifted binary).
+  What is known: `Present` runs on the material system thread under
+  `mat_queue_mode` (see [native-plugins.md](native-plugins.md#hooks));
+  as we recall the Source SDK 2013 shader API (not this game's code, and
+  not checked here), a mode change resets the device from the main thread
+  after forcing the material system single threaded, which upstream runs
+  on the spot; recovery from a device that is not reset starts in the
+  queued `Present` path, on the material system thread, while the main
+  thread may still create resources. That would be the deadlock case. Upstream
+  reports `D3DERR_DEVICENOTRESET` only after a failed `Reset` or a failed
+  back buffer resize, so that path should be rare. `CreateAdditionalSwapChain`
+  is a tools path (Hammer), not used in game as far as we know.
 - What the upstream library does not get from the runtime: the display
   modes (it enumerates CoreGraphics modes itself, see below), the shader
   cache inside an app (off, see above), and the device id.
@@ -289,7 +321,10 @@ With the upstream library:
 - The upstream ABI against fake libraries: detection from exports, the
   `MTLD3D_CONFIG` keys, the guest lock released around every call (a fake
   `CreateDevice` waits for a thread that takes the guest lock, as libd3d9
-  waits for the main thread), and Lock aliasing.
+  waits for the main thread), Lock aliasing (sizes of DXT, ATI2 and
+  NV12 areas, cross-interface `Unlock`, release with the group), the
+  fullscreen state per device and swap chain with no mode passed on, and
+  final `Release` races on an object and on its texture levels.
 - With the real library:
   `P2_D3D9METAL=…/mtld3d/native/target/release/libd3d9metal.dylib ./build/abi-smoke`
   (or upstream's `libd3d9.dylib`)
@@ -309,10 +344,11 @@ With the upstream library:
   `NSView` added inside SDL's Metal view); the back buffer following the
   view's size in Retina pixels where the runtime chose a window scale of 1;
   and `CreateDevice` or `Reset` from a thread other than the main thread.
-  A host object freed by one thread's final `Release` and handed to another
-  thread at the same address before the first retires its proxy is covered
-  only for the object `Release` was called on: `d3d9_proxy` waits while that
-  entry is being released. Texture levels destroyed with it are not.
+  The F3 overlay saves and restores the viewport, render target and two
+  render states around its `Clear` without the guest lock: another thread
+  calling into the same device during `Present` could see the overlay's
+  values or have its own overwritten (D3D9 does not allow that without
+  `D3DCREATE_MULTITHREADED` anyway).
 - Retina: `metal_layer` reports the game's back buffer size (window points ×
   window scale), the same rule as the OpenGL path; mtld3d resamples to the
   layer's bounds × contentsScale if they differ. Fullscreen in Retina is not
