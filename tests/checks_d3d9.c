@@ -925,9 +925,10 @@ RT_CHECK(d3d9_memory_caps_precede_user_config) {
 }
 
 // ---------------------------------------------------------------- vraie bibliothèque
-// Avec P2_D3D9METAL=/chemin/libd3d9metal.dylib (sinon ignoré) : le parcours
-// du jeu par les thunks invités, contre la vraie implémentation, sans
-// fenêtre (CAMetalLayer hors écran) et verrou invité tenu comme par un thread
+// Avec P2_D3D9METAL=/chemin/libd3d9metal.dylib ou libd3d9.dylib (amont ;
+// sinon ignoré) : le parcours du jeu par les thunks invités, contre la vraie
+// implémentation, sans fenêtre (CAMetalLayer hors écran pour la branche,
+// NSView hors fenêtre pour l'amont) et verrou invité tenu comme par un thread
 // du jeu. Formats FOURCC que shaderapivk.so connaît : tableau sur stderr.
 #include <dlfcn.h>
 #include <objc/message.h>
@@ -951,6 +952,18 @@ static void *make_offscreen_layer(void) {
     ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), 1.0);
     return layer;
 }
+// ABI amont : HWND = NSView*. Vue sans fenêtre, sur le thread principal (celui des tests).
+static void *native_view;
+static void *native_view_of(void *window) { return window == &native_window ? native_view : NULL; }
+static void *native_window_of(void *view) { return view && view == native_view ? &native_window : NULL; }
+static void *make_offscreen_view(void) {
+    if (!dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW)) return NULL;
+    Class class = objc_getClass("NSView");
+    if (!class) return NULL;
+    typedef struct { double x, y, w, h; } Rect;
+    id view = ((id (*)(Class, SEL))objc_msgSend)(class, sel_registerName("alloc"));
+    return ((id (*)(id, SEL, Rect))objc_msgSend)(view, sel_registerName("initWithFrame:"), (Rect){0, 0, NATIVE_SIZE, NATIVE_SIZE});
+}
 static uint32_t fourcc(const char *code) { return (uint32_t)code[0] | (uint32_t)code[1] << 8 | (uint32_t)code[2] << 16 | (uint32_t)code[3] << 24; }
 static uint32_t guest_copy(const void *data, uint32_t size) {
     uint32_t address = rt_alloc(size);
@@ -971,6 +984,14 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     setenv("MTLD3D_CONFIG", "shader.asyncCompile=false;shaderCache.enable=false", 1);
     SDL_SetHint(SDL_HINT_VIDEODRIVER, "dummy");
     rt_d3d9_set_library(NULL, NULL);
+    assert(rt_d3d9_available());
+    int upstream = rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM;
+    fprintf(stderr, "d3d9 native: %s ABI\n", upstream ? "upstream" : "fork");
+    if (upstream) {
+        native_view = make_offscreen_view();
+        assert(native_view);
+        rt_d3d9_set_test_view(native_view_of, native_window_of);
+    }
     unsigned proxies_before = rt_d3d9_live_proxies();
     uint32_t hwnd = rt_handle_new(&native_window, RT_SDL_WINDOW);
     rt_guest_enter();   // comme un thread du jeu
@@ -985,12 +1006,16 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     uint32_t id = rt_alloc(1104), out = rt_alloc(16);
     assert(CALL(d3d, IDirect3D9, GetAdapterIdentifier, 0, 0, id).eax == 0);
     fprintf(stderr, "d3d9 native: adapter \"%s\" vendor %04x device %04x\n", (const char *)GPTR(id + 512), R32(id + 1064), R32(id + 1068));
-    assert(R32(id + 1064) == host->vendor_id);
-    if (host->mode_count) {
+    // Amont : adapter.spoof=nvidia par défaut (P2_D3D9_VENDOR_ID absent).
+    const char *vendor = getenv("P2_D3D9_VENDOR_ID");
+    if (!upstream) assert(R32(id + 1064) == host->vendor_id);
+    else if (!vendor || !*vendor) assert(R32(id + 1064) == 0x10de);
+    if (upstream || host->mode_count) {   // amont : modes de CoreGraphics, pas ceux de SDL
         uint32_t mode = rt_alloc(16);   // D3DDISPLAYMODE : Width, Height, RefreshRate, Format
         assert(CALL(d3d, IDirect3D9, GetAdapterDisplayMode, 0, mode).eax == 0);
-        fprintf(stderr, "d3d9 native: display mode %ux%u@%u (host first mode %ux%u)\n", R32(mode), R32(mode + 4), R32(mode + 8),
-                host->modes[0].width, host->modes[0].height);
+        if (upstream) fprintf(stderr, "d3d9 native: display mode %ux%u@%u\n", R32(mode), R32(mode + 4), R32(mode + 8));
+        else fprintf(stderr, "d3d9 native: display mode %ux%u@%u (host first mode %ux%u)\n", R32(mode), R32(mode + 4),
+                     R32(mode + 8), host->modes[0].width, host->modes[0].height);
     }
 
     // CheckDeviceFormat(adapter, HAL, X8R8G8B8, usage, type, format).
@@ -1109,6 +1134,7 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     rt_guest_leave();
     rt_handle_free(hwnd, RT_SDL_WINDOW);
     rt_d3d9_set_test_layer(NULL);
+    rt_d3d9_set_test_view(NULL, NULL);
     rt_d3d9_set_library(NULL, NULL);
     SDL_ResetHint(SDL_HINT_VIDEODRIVER);
     if (saved) setenv("MTLD3D_CONFIG", saved, 1); else unsetenv("MTLD3D_CONFIG");
@@ -1173,8 +1199,16 @@ static CPU create9ex(uint32_t out) {
 }
 RT_CHECK(d3d9_create9ex_bridges_idirect3d9ex) {
     assert(create9ex(0).eax == 0x8876086cu);                         // pas de sortie : D3DERR_INVALIDCALL
+    // Pas de bibliothèque : NOTAVAILABLE (P2_D3D9METAL d'une vraie bibliothèque
+    // amont, qui se recharge sans d3d9metal_init, écarté le temps de l'essai).
+    const char *given = getenv("P2_D3D9METAL");
+    char *saved = given ? strdup(given) : NULL;
+    setenv("P2_D3D9METAL", "/nonexistent/libd3d9.dylib", 1);
+    rt_d3d9_set_library(NULL, NULL);
     W32(SCRATCH, 0xdeadbeef);
-    assert(create9ex(SCRATCH).eax == 0x8876086au && R32(SCRATCH) == 0);   // pas de bibliothèque : NOTAVAILABLE
+    assert(create9ex(SCRATCH).eax == 0x8876086au && R32(SCRATCH) == 0);
+    if (saved) setenv("P2_D3D9METAL", saved, 1); else unsetenv("P2_D3D9METAL");
+    free(saved);
 
     fill(ex_vtbl, 22);
     ex_vtbl[1] = (void *)f_addref; ex_vtbl[2] = (void *)f_release; ex_vtbl[21] = (void *)ex_luid;
@@ -1190,4 +1224,191 @@ RT_CHECK(d3d9_create9ex_bridges_idirect3d9ex) {
     assert(CALL0(proxy, IUnknown, Release).eax == 0);
     rt_d3d9_set_library_ex(NULL);
     drop_test_library();
+}
+
+// ---------------------------------------------------------------- ABI amont (libd3d9 de mtld3d)
+const char *rt_user_root(void);   // paths.c
+// Reconnue à ses exports : Direct3DCreate9 sans d3d9metal_init.
+static const char *const *exported_names;
+static void *exported(void *handle, const char *name) {
+    (void)handle;
+    for (const char *const *p = exported_names; *p; ++p)
+        if (!strcmp(*p, name)) return (void *)p;
+    return NULL;
+}
+static int abi_of(const char *const *names) { exported_names = names; return rt_d3d9_detect_abi((void *)names, exported); }
+RT_CHECK(d3d9_library_abi_from_exports) {
+    static const char *const fork[] = {"d3d9metal_init", "d3d9metal_Direct3DCreate9", "Direct3DCreate9Ex", NULL};
+    static const char *const upstream[] = {"Direct3DCreate9", "Direct3DCreate9Ex", NULL};
+    static const char *const both[] = {"Direct3DCreate9", "d3d9metal_init", "d3d9metal_Direct3DCreate9", NULL};
+    static const char *const neither[] = {"Direct3DCreate9Ex", "d3d9metal_Direct3DCreate9", NULL};
+    assert(abi_of(fork) == RT_D3D9_ABI_FORK);
+    assert(abi_of(upstream) == RT_D3D9_ABI_UPSTREAM);
+    assert(abi_of(both) == RT_D3D9_ABI_FORK);
+    assert(abi_of(neither) == RT_D3D9_ABI_NONE);
+    assert(rt_d3d9_detect_abi(NULL, exported) == RT_D3D9_ABI_NONE);
+}
+
+// Clés posées devant MTLD3D_CONFIG pour l'amont : spoof d'après
+// P2_D3D9_VENDOR_ID, journaux dans le dossier utilisateur, cache coupé dans
+// un paquet .app ; la valeur de l'utilisateur vient après (la dernière gagne).
+RT_CHECK(d3d9_upstream_config_defaults) {
+    char buf[1024], want[1024];
+    const char *user = "/Users/u/Library/Application Support/Portal 2 Natif";
+    assert(rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, user, "/p/build") == 0);
+    snprintf(want, sizeof(want), "%s;adapter.spoof=nvidia;log.dir=%s/d3d9metal-logs", rt_d3d9_memory_defaults, user);
+    assert(!strcmp(buf, want));
+    static const struct { const char *vendor, *spoof; } vendors[] = {
+        {"10de", "nvidia"}, {"10DE", "nvidia"}, {"1002", "amd"}, {"106b", "none"}, {"8086", "none"}, {"", "nvidia"}, {"zz", "nvidia"}};
+    for (size_t i = 0; i < sizeof(vendors) / sizeof(*vendors); ++i) {
+        rt_d3d9_upstream_defaults(buf, sizeof(buf), vendors[i].vendor, user, "/p/build");
+        char key[64]; snprintf(key, sizeof(key), ";adapter.spoof=%s;", vendors[i].spoof);
+        assert(strstr(buf, key));
+    }
+    static const struct { const char *dir; int off; } dirs[] = {
+        {"/Applications/Portal 2 Natif.app/Contents/MacOS", 1}, {"/x/Half-Life 2 Natif.app", 1}, {"/p/build", 0},
+        {"/p/foo.appx/bin", 0}, {"/p/.apps/build", 0}, {NULL, 0}};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+        int flags = rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, user, dirs[i].dir);
+        assert(!!(flags & RT_D3D9_CONFIG_CACHE_OFF) == dirs[i].off);
+        const char *tail = ";shaderCache.enable=false";
+        size_t n = strlen(buf), t = strlen(tail);
+        assert((n > t && !strcmp(buf + n - t, tail)) == dirs[i].off);
+    }
+    rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, "/a;b", "/p/build");   // « ; » couperait la chaîne
+    assert(!strstr(buf, "log.dir"));
+    rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, NULL, "/p/build");
+    assert(!strstr(buf, "log.dir"));
+    assert(rt_d3d9_upstream_defaults(buf, 64, NULL, user, "/x/A.app") == 0 && !strncmp(buf, rt_d3d9_memory_defaults, 63));
+}
+
+// Fausse bibliothèque amont : chaque appel note si le verrou invité est tenu
+// par le thread appelant. CreateDevice attend en plus un « thread principal »
+// qui prend le verrou invité, comme libd3d9 attend le vrai pour son travail AppKit.
+static unsigned held_depth(void) { unsigned depth = rt_guest_suspend(); rt_guest_resume(depth); return depth; }
+static int up_view;   // NSView* factice
+static void *up_view_of(void *window) { return window == &fake_window ? &up_view : NULL; }
+static void *up_window_of(void *view) { return view == &up_view ? &fake_window : NULL; }
+static void *up_d3d_vtbl[17], *up_device_vtbl[119];
+static Fake up_d3d = {up_d3d_vtbl, 0, 0, NULL, NULL}, up_device = {up_device_vtbl, 0, 0, NULL, NULL};
+static unsigned up_calls, up_locked_calls;
+static atomic_int up_main_ran;
+static pthread_t up_main;
+static int up_main_started;
+static void up_note(void) { ++up_calls; if (held_depth()) ++up_locked_calls; }
+static uint32_t up_addref(Fake *self) { up_note(); return (uint32_t)++self->refs; }
+static uint32_t up_release(Fake *self) { up_note(); assert(self->refs > 0); return (uint32_t)--self->refs; }
+static void *up_main_thread(void *arg) {
+    (void)arg;
+    rt_guest_enter();   // le thread principal du jeu est un thread invité
+    atomic_store(&up_main_ran, 1);
+    rt_guest_leave();
+    return NULL;
+}
+static int32_t up_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+                                void **out) {
+    (void)self; (void)adapter; (void)type; (void)flags;
+    up_note();
+    assert(focus == &up_view && pp && pp->hDeviceWindow == &up_view);
+    assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);   // plein écran refusé par l'amont : fenêtré
+    atomic_store(&up_main_ran, 0);
+    assert(!pthread_create(&up_main, NULL, up_main_thread, NULL));
+    up_main_started = 1;
+    for (int i = 0; i < 2000 && !atomic_load(&up_main_ran); ++i) usleep(1000);   // ~2 s au plus
+    if (!atomic_load(&up_main_ran)) return (int32_t)D3D9_ERR_INVALIDCALL;   // aurait été un interblocage
+    pp->BackBufferCount = 1;
+    up_device.refs = 1;
+    *out = &up_device;
+    return 0;
+}
+static int32_t up_creation(Fake *self, D3d9HostCreation *p) {
+    (void)self; up_note();
+    p->AdapterOrdinal = 0; p->DeviceType = 1; p->hFocusWindow = &up_view; p->BehaviorFlags = 0x40;
+    return 0;
+}
+static int32_t up_set_render_state(Fake *self, uint32_t state, uint32_t value) { (void)self; (void)state; (void)value; up_note(); return 0; }
+static int32_t up_present(Fake *self, const void *src, const void *dst, void *window, const void *dirty) {
+    (void)self; (void)src; (void)dst; (void)dirty;
+    up_note();
+    assert(!window);
+    return 0;
+}
+static int32_t up_get_swap_chain(Fake *self, uint32_t index, void **out) { (void)self; (void)index; up_note(); *out = NULL; return -1; }
+static void *up_create(unsigned sdk) {
+    assert(sdk == 32);
+    up_note();
+    up_d3d.refs = 1;
+    return &up_d3d;
+}
+static void up_setup(void) {
+    fill(up_d3d_vtbl, 17); fill(up_device_vtbl, 119);
+    up_d3d_vtbl[1] = up_device_vtbl[1] = (void *)up_addref;
+    up_d3d_vtbl[2] = up_device_vtbl[2] = (void *)up_release;
+    up_d3d_vtbl[16] = (void *)up_create_device;
+    up_device_vtbl[9] = (void *)up_creation; up_device_vtbl[14] = (void *)up_get_swap_chain;
+    up_device_vtbl[17] = (void *)up_present; up_device_vtbl[57] = (void *)up_set_render_state;
+    up_calls = up_locked_calls = 0;
+    SDL_SetHint(SDL_HINT_VIDEODRIVER, "dummy");
+    rt_d3d9_set_upstream_library(up_create);
+    rt_d3d9_set_test_view(up_view_of, up_window_of);
+}
+static void up_teardown(void) {
+    rt_d3d9_set_test_view(NULL, NULL);
+    drop_test_library();
+}
+
+RT_CHECK(d3d9_upstream_config_reaches_mtld3d_config) {
+    const char *given = getenv("MTLD3D_CONFIG");
+    char *saved = given ? strdup(given) : NULL;
+    setenv("MTLD3D_CONFIG", "adapter.spoof=amd;shaderCache.enable=true", 1);
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    char defaults[PATH_MAX + 256], want[PATH_MAX + 512];
+    rt_d3d9_upstream_defaults(defaults, sizeof(defaults), getenv("P2_D3D9_VENDOR_ID"), rt_user_root(), rt_executable_dir());
+    snprintf(want, sizeof(want), "%s;adapter.spoof=amd;shaderCache.enable=true", defaults);
+    assert(!strcmp(getenv("MTLD3D_CONFIG"), want));   // valeur de l'utilisateur en dernier : elle l'emporte
+    up_setup();                                        // pas de doublon au rechargement
+    assert(rt_d3d9_available() && !strcmp(getenv("MTLD3D_CONFIG"), want));
+    up_teardown();
+    assert(rt_d3d9_abi() == RT_D3D9_ABI_NONE);
+    if (saved) setenv("MTLD3D_CONFIG", saved, 1); else unsetenv("MTLD3D_CONFIG");
+    free(saved);
+}
+
+// Chaque appel à la bibliothèque amont se fait verrou invité relâché
+// (CreateDevice attend le thread principal) ; le HWND est la NSView ; un
+// appareil plein écran est créé fenêtré et le jeu relit ce qu'il a demandé.
+RT_CHECK(d3d9_upstream_releases_guest_lock_around_library_calls) {
+    up_setup();
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    assert(hwnd);
+    rt_guest_enter();   // comme un thread du jeu
+    unsigned live = rt_d3d9_live_proxies();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1);
+    uint32_t d3d_proxy = c.eax;
+    assert(d3d_proxy && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+
+    uint32_t pp = SCRATCH, out = SCRATCH + 0x100;
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 0 /* plein écran */); W32(pp + 0x30, 60); W32(pp + 0x34, 1);
+    assert(CALL(d3d_proxy, IDirect3D9, CreateDevice, 0, 1, hwnd, 0x40, pp, out).eax == 0);
+    assert(atomic_load(&up_main_ran));
+    uint32_t dev = R32(out);
+    assert(dev && R64(dev + 8) == (uintptr_t)&up_device);
+    assert(R32(pp + 0xc) == 1 && R32(pp + 0x1c) == hwnd && R32(pp + 0x20) == 0 && R32(pp + 0x30) == 60);
+    assert(CALL(dev, IDirect3DDevice9, GetCreationParameters, SCRATCH + 0x200).eax == 0 && R32(SCRATCH + 0x208) == hwnd);
+    for (unsigned i = 0; i < 3; ++i) assert(CALL(dev, IDirect3DDevice9, SetRenderState, 7, i).eax == 0);
+    assert(CALL(dev, IDirect3DDevice9, Present, 0, 0, 0, 0).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0 && rt_d3d9_find_proxy(&up_device) == 0);   // dernier Release : attend le thread principal
+    assert(CALL0(d3d_proxy, IUnknown, Release).eax == 0 && rt_d3d9_live_proxies() == live);
+    assert(held_depth() == 1);   // verrou repris après chaque appel
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    fprintf(stderr, "d3d9 upstream: %u library calls, %u with the guest lock held\n", up_calls, up_locked_calls);
+    assert(up_calls >= 9 && up_locked_calls == 0);
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
 }

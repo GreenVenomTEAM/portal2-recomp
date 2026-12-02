@@ -37,7 +37,9 @@ Argument kinds (one stack word each; d3d9 has no 64-bit argument):
   rgndata            RGNDATA *
 
 A null guest pointer becomes NULL on the host whatever the kind: validation of
-mandatory arguments stays the host implementation's.
+mandatory arguments stays the host implementation's. Every host call goes
+through D3D9_HOST (d3d9_bridge.h): with the upstream library the guest lock is
+released for the duration of the call.
 
 EXPR is a C expression over the other scalar parameters (by name); D(p) reads
 the guest DWORD pointed to by pointer parameter p (0 if NULL). Method suffixes:
@@ -529,22 +531,23 @@ def thunk(interfaces, method):
     rtype = RETURNS[method.ret]
     signature = f'{rtype} (*)({", ".join(["void *"] + types)})'
     call = f'(({signature})D3D9_VTBL(self)[{method.slot}])({", ".join(["self"] + call_args)})'
+    host_call = f'D3D9_HOST({call})'   # verrou invité relâché pendant l'appel (ABI amont)
     if after and method.ret != 'HRESULT':
         raise SystemExit(f'{method.full} : sorties traduites sans HRESULT')
     uses_c = any(not p.scalar for p in method.params)   # traduction d'un pointeur
     if rtype == 'void':
-        lines.append(f'    {call};')
+        lines.append(f'    D3D9_HOST_VOID({call});')
         unused = ([] if uses_c else ['(void)c;']) + ([] if method.params else ['(void)a;'])
         if unused:
             lines.append('    ' + ' '.join(unused))
     elif method.ret == 'HRESULT':
-        lines.append(f'    int32_t hr = {call};')
+        lines.append(f'    int32_t hr = {host_call};')
         lines += after
         lines.append('    c->eax = (uint32_t)hr;')
     elif rtype == 'float':
-        lines.append(f'    rt_return_st0(c, {call});')
+        lines.append(f'    rt_return_st0(c, {host_call});')
     else:
-        lines.append(f'    c->eax = {call};')
+        lines.append(f'    c->eax = {host_call};')
     if not method.params and rtype != 'void':
         lines.append('    (void)a;')
     lines.append('}')
