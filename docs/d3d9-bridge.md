@@ -150,7 +150,7 @@ With the upstream library:
   game writes, GPU reads and library readbacks see each other without a
   copy. The area is sized from the lock's range, or from `GetDesc` /
   `GetLevelDesc` (format, block size, rectangle or box) with upstream's
-  layout (`texture_staging::level_lock_layout`): an ATI2 `LockRect` is one
+  layout (`texture_staging::level_lock_layout`): ATI2 `LockRect` and `LockBox` are one
   byte per texel over texel rows; NV12/YV12 hold `ceil(height / 2)` chroma
   rows after the luma plane at the same pitch, and a sub-rectangle runs to
   the end of that allocation. An alias lives until the last `Unlock` of its
