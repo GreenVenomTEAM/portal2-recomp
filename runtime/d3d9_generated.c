@@ -230,26 +230,6 @@ static void t_IDirect3DCubeTexture9_GetLevelDesc(CPU *c, void *self, uint32_t a)
     c->eax = (uint32_t)hr;
 }
 
-static void t_IDirect3DCubeTexture9_LockRect(CPU *c, void *self, uint32_t a) {
-    uint32_t a_FaceType = R32(a + 0);
-    uint32_t a_Level = R32(a + 4);
-    uint32_t g_pLockedRect = R32(a + 8);
-    uint32_t g_pRect = R32(a + 12);
-    uint32_t a_Flags = R32(a + 16);
-    D3d9HostLocked h_pLockedRect; void *a_pLockedRect = d3d9_locked_in(c, g_pLockedRect, &h_pLockedRect, 8);
-    void *a_pRect = d3d9_in(c, g_pRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, a_FaceType, a_Level, a_pLockedRect, a_pRect, a_Flags));
-    d3d9_lockrect_out(c, g_pLockedRect, &h_pLockedRect, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DCubeTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
-    uint32_t a_FaceType = R32(a + 0);
-    uint32_t a_Level = R32(a + 4);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t))D3D9_VTBL(self)[20])(self, a_FaceType, a_Level));
-    c->eax = (uint32_t)hr;
-}
-
 static void t_IDirect3DDevice9_BeginScene(CPU *c, void *self, uint32_t a) {
     int32_t hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[41])(self));
     c->eax = (uint32_t)hr;
@@ -1402,23 +1382,6 @@ static void t_IDirect3DIndexBuffer9_GetDesc(CPU *c, void *self, uint32_t a) {
     c->eax = (uint32_t)hr;
 }
 
-static void t_IDirect3DIndexBuffer9_Lock(CPU *c, void *self, uint32_t a) {
-    uint32_t a_OffsetToLock = R32(a + 0);
-    uint32_t a_SizeToLock = R32(a + 4);
-    uint32_t g_ppbData = R32(a + 8);
-    uint32_t a_Flags = R32(a + 12);
-    void *h_ppbData = NULL, **a_ppbData = d3d9_out_slot(c, g_ppbData) ? &h_ppbData : NULL;
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void **, uint32_t))D3D9_VTBL(self)[11])(self, a_OffsetToLock, a_SizeToLock, a_ppbData, a_Flags));
-    d3d9_lock_ptr_out(c, g_ppbData, h_ppbData, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DIndexBuffer9_Unlock(CPU *c, void *self, uint32_t a) {
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[12])(self));
-    c->eax = (uint32_t)hr;
-    (void)a;
-}
-
 static void t_IDirect3DPixelShader9_GetDevice(CPU *c, void *self, uint32_t a) {
     uint32_t g_ppDevice = R32(a + 0);
     void *h_ppDevice = NULL, **a_ppDevice = d3d9_out_slot(c, g_ppDevice) ? &h_ppDevice : NULL;
@@ -1527,23 +1490,6 @@ static void t_IDirect3DSurface9_GetDesc(CPU *c, void *self, uint32_t a) {
     c->eax = (uint32_t)hr;
 }
 
-static void t_IDirect3DSurface9_LockRect(CPU *c, void *self, uint32_t a) {
-    uint32_t g_pLockedRect = R32(a + 0);
-    uint32_t g_pRect = R32(a + 4);
-    uint32_t a_Flags = R32(a + 8);
-    D3d9HostLocked h_pLockedRect; void *a_pLockedRect = d3d9_locked_in(c, g_pLockedRect, &h_pLockedRect, 8);
-    void *a_pRect = d3d9_in(c, g_pRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, uint32_t))D3D9_VTBL(self)[13])(self, a_pLockedRect, a_pRect, a_Flags));
-    d3d9_lockrect_out(c, g_pLockedRect, &h_pLockedRect, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DSurface9_UnlockRect(CPU *c, void *self, uint32_t a) {
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[14])(self));
-    c->eax = (uint32_t)hr;
-    (void)a;
-}
-
 static void t_IDirect3DSwapChain9_GetBackBuffer(CPU *c, void *self, uint32_t a) {
     uint32_t a_iBackBuffer = R32(a + 0);
     uint32_t a_Type = R32(a + 4);
@@ -1645,46 +1591,11 @@ static void t_IDirect3DTexture9_GetSurfaceLevel(CPU *c, void *self, uint32_t a) 
     c->eax = (uint32_t)hr;
 }
 
-static void t_IDirect3DTexture9_LockRect(CPU *c, void *self, uint32_t a) {
-    uint32_t a_Level = R32(a + 0);
-    uint32_t g_pLockedRect = R32(a + 4);
-    uint32_t g_pRect = R32(a + 8);
-    uint32_t a_Flags = R32(a + 12);
-    D3d9HostLocked h_pLockedRect; void *a_pLockedRect = d3d9_locked_in(c, g_pLockedRect, &h_pLockedRect, 8);
-    void *a_pRect = d3d9_in(c, g_pRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, a_Level, a_pLockedRect, a_pRect, a_Flags));
-    d3d9_lockrect_out(c, g_pLockedRect, &h_pLockedRect, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
-    uint32_t a_Level = R32(a + 0);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t))D3D9_VTBL(self)[20])(self, a_Level));
-    c->eax = (uint32_t)hr;
-}
-
 static void t_IDirect3DVertexBuffer9_GetDesc(CPU *c, void *self, uint32_t a) {
     uint32_t g_pDesc = R32(a + 0);
     void *a_pDesc = d3d9_out(c, g_pDesc, (uint64_t)(24));
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[13])(self, a_pDesc));
     c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DVertexBuffer9_Lock(CPU *c, void *self, uint32_t a) {
-    uint32_t a_OffsetToLock = R32(a + 0);
-    uint32_t a_SizeToLock = R32(a + 4);
-    uint32_t g_ppbData = R32(a + 8);
-    uint32_t a_Flags = R32(a + 12);
-    void *h_ppbData = NULL, **a_ppbData = d3d9_out_slot(c, g_ppbData) ? &h_ppbData : NULL;
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void **, uint32_t))D3D9_VTBL(self)[11])(self, a_OffsetToLock, a_SizeToLock, a_ppbData, a_Flags));
-    d3d9_lock_ptr_out(c, g_ppbData, h_ppbData, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DVertexBuffer9_Unlock(CPU *c, void *self, uint32_t a) {
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[12])(self));
-    c->eax = (uint32_t)hr;
-    (void)a;
 }
 
 static void t_IDirect3DVertexDeclaration9_GetDevice(CPU *c, void *self, uint32_t a) {
@@ -1745,23 +1656,6 @@ static void t_IDirect3DVolume9_GetPrivateData(CPU *c, void *self, uint32_t a) {
     c->eax = (uint32_t)hr;
 }
 
-static void t_IDirect3DVolume9_LockBox(CPU *c, void *self, uint32_t a) {
-    uint32_t g_pLockedVolume = R32(a + 0);
-    uint32_t g_pBox = R32(a + 4);
-    uint32_t a_Flags = R32(a + 8);
-    D3d9HostLocked h_pLockedVolume; void *a_pLockedVolume = d3d9_locked_in(c, g_pLockedVolume, &h_pLockedVolume, 12);
-    void *a_pBox = d3d9_in(c, g_pBox, (uint64_t)(24));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, uint32_t))D3D9_VTBL(self)[9])(self, a_pLockedVolume, a_pBox, a_Flags));
-    d3d9_lockbox_out(c, g_pLockedVolume, &h_pLockedVolume, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DVolume9_UnlockBox(CPU *c, void *self, uint32_t a) {
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[10])(self));
-    c->eax = (uint32_t)hr;
-    (void)a;
-}
-
 static void t_IDirect3DVolumeTexture9_AddDirtyBox(CPU *c, void *self, uint32_t a) {
     uint32_t g_pDirtyBox = R32(a + 0);
     void *a_pDirtyBox = d3d9_in(c, g_pDirtyBox, (uint64_t)(24));
@@ -1783,24 +1677,6 @@ static void t_IDirect3DVolumeTexture9_GetVolumeLevel(CPU *c, void *self, uint32_
     void *h_ppVolumeLevel = NULL, **a_ppVolumeLevel = d3d9_out_slot(c, g_ppVolumeLevel) ? &h_ppVolumeLevel : NULL;
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void **))D3D9_VTBL(self)[18])(self, a_Level, a_ppVolumeLevel));
     d3d9_child_out(c, g_ppVolumeLevel, h_ppVolumeLevel, D3D9_IDirect3DVolume9, self, 1);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DVolumeTexture9_LockBox(CPU *c, void *self, uint32_t a) {
-    uint32_t a_Level = R32(a + 0);
-    uint32_t g_pLockedVolume = R32(a + 4);
-    uint32_t g_pBox = R32(a + 8);
-    uint32_t a_Flags = R32(a + 12);
-    D3d9HostLocked h_pLockedVolume; void *a_pLockedVolume = d3d9_locked_in(c, g_pLockedVolume, &h_pLockedVolume, 12);
-    void *a_pBox = d3d9_in(c, g_pBox, (uint64_t)(24));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, a_Level, a_pLockedVolume, a_pBox, a_Flags));
-    d3d9_lockbox_out(c, g_pLockedVolume, &h_pLockedVolume, hr >= 0);
-    c->eax = (uint32_t)hr;
-}
-
-static void t_IDirect3DVolumeTexture9_UnlockBox(CPU *c, void *self, uint32_t a) {
-    uint32_t a_Level = R32(a + 0);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t))D3D9_VTBL(self)[20])(self, a_Level));
     c->eax = (uint32_t)hr;
 }
 
@@ -1839,8 +1715,8 @@ const D3d9Method rt_d3d9_methods[] = {
     {"IDirect3DCubeTexture9::AddDirtyRect", t_IDirect3DCubeTexture9_AddDirtyRect, 0x100u, 21, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DCubeTexture9::GetCubeMapSurface", t_IDirect3DCubeTexture9_GetCubeMapSurface, 0x100u, 18, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DCubeTexture9::GetLevelDesc", t_IDirect3DCubeTexture9_GetLevelDesc, 0x100u, 17, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DCubeTexture9::LockRect", t_IDirect3DCubeTexture9_LockRect, 0x100u, 19, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DCubeTexture9::UnlockRect", t_IDirect3DCubeTexture9_UnlockRect, 0x100u, 20, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DCubeTexture9::LockRect", d3d9_manual_IDirect3DCubeTexture9_LockRect, 0x100u, 19, D3D9_MANUAL, D3D9_RET_HRESULT},
+    {"IDirect3DCubeTexture9::UnlockRect", d3d9_manual_IDirect3DCubeTexture9_UnlockRect, 0x100u, 20, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DDevice9::BeginScene", t_IDirect3DDevice9_BeginScene, 0x80004u, 41, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DDevice9::BeginStateBlock", t_IDirect3DDevice9_BeginStateBlock, 0x80004u, 60, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DDevice9::Clear", t_IDirect3DDevice9_Clear, 0x80004u, 43, D3D9_GENERATED, D3D9_RET_HRESULT},
@@ -1973,8 +1849,8 @@ const D3d9Method rt_d3d9_methods[] = {
     {"IDirect3DDevice9Ex::SetMaximumFrameLatency", t_IDirect3DDevice9Ex_SetMaximumFrameLatency, 0x80000u, 126, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DDevice9Ex::WaitForVBlank", t_IDirect3DDevice9Ex_WaitForVBlank, 0x80000u, 124, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DIndexBuffer9::GetDesc", t_IDirect3DIndexBuffer9_GetDesc, 0x400u, 13, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DIndexBuffer9::Lock", t_IDirect3DIndexBuffer9_Lock, 0x400u, 11, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DIndexBuffer9::Unlock", t_IDirect3DIndexBuffer9_Unlock, 0x400u, 12, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DIndexBuffer9::Lock", d3d9_manual_IDirect3DIndexBuffer9_Lock, 0x400u, 11, D3D9_MANUAL, D3D9_RET_HRESULT},
+    {"IDirect3DIndexBuffer9::Unlock", d3d9_manual_IDirect3DIndexBuffer9_Unlock, 0x400u, 12, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DPixelShader9::GetDevice", t_IDirect3DPixelShader9_GetDevice, 0x8000u, 3, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DPixelShader9::GetFunction", t_IDirect3DPixelShader9_GetFunction, 0x8000u, 4, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DQuery9::GetData", d3d9_manual_IDirect3DQuery9_GetData, 0x20000u, 7, D3D9_MANUAL, D3D9_RET_HRESULT},
@@ -1996,9 +1872,9 @@ const D3d9Method rt_d3d9_methods[] = {
     {"IDirect3DSurface9::GetContainer", d3d9_manual_IDirect3DSurface9_GetContainer, 0x800u, 11, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DSurface9::GetDC", NULL, 0x800u, 15, D3D9_STUB, D3D9_RET_HRESULT},
     {"IDirect3DSurface9::GetDesc", t_IDirect3DSurface9_GetDesc, 0x800u, 12, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DSurface9::LockRect", t_IDirect3DSurface9_LockRect, 0x800u, 13, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DSurface9::LockRect", d3d9_manual_IDirect3DSurface9_LockRect, 0x800u, 13, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DSurface9::ReleaseDC", NULL, 0x800u, 16, D3D9_STUB, D3D9_RET_HRESULT},
-    {"IDirect3DSurface9::UnlockRect", t_IDirect3DSurface9_UnlockRect, 0x800u, 14, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DSurface9::UnlockRect", d3d9_manual_IDirect3DSurface9_UnlockRect, 0x800u, 14, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DSwapChain9::GetBackBuffer", t_IDirect3DSwapChain9_GetBackBuffer, 0x100008u, 5, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DSwapChain9::GetDevice", t_IDirect3DSwapChain9_GetDevice, 0x100008u, 8, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DSwapChain9::GetDisplayMode", t_IDirect3DSwapChain9_GetDisplayMode, 0x100008u, 7, D3D9_GENERATED, D3D9_RET_HRESULT},
@@ -2012,11 +1888,11 @@ const D3d9Method rt_d3d9_methods[] = {
     {"IDirect3DTexture9::AddDirtyRect", t_IDirect3DTexture9_AddDirtyRect, 0x40u, 21, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DTexture9::GetLevelDesc", t_IDirect3DTexture9_GetLevelDesc, 0x40u, 17, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DTexture9::GetSurfaceLevel", t_IDirect3DTexture9_GetSurfaceLevel, 0x40u, 18, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DTexture9::LockRect", t_IDirect3DTexture9_LockRect, 0x40u, 19, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DTexture9::UnlockRect", t_IDirect3DTexture9_UnlockRect, 0x40u, 20, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DTexture9::LockRect", d3d9_manual_IDirect3DTexture9_LockRect, 0x40u, 19, D3D9_MANUAL, D3D9_RET_HRESULT},
+    {"IDirect3DTexture9::UnlockRect", d3d9_manual_IDirect3DTexture9_UnlockRect, 0x40u, 20, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DVertexBuffer9::GetDesc", t_IDirect3DVertexBuffer9_GetDesc, 0x200u, 13, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DVertexBuffer9::Lock", t_IDirect3DVertexBuffer9_Lock, 0x200u, 11, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DVertexBuffer9::Unlock", t_IDirect3DVertexBuffer9_Unlock, 0x200u, 12, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DVertexBuffer9::Lock", d3d9_manual_IDirect3DVertexBuffer9_Lock, 0x200u, 11, D3D9_MANUAL, D3D9_RET_HRESULT},
+    {"IDirect3DVertexBuffer9::Unlock", d3d9_manual_IDirect3DVertexBuffer9_Unlock, 0x200u, 12, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DVertexDeclaration9::GetDeclaration", d3d9_manual_IDirect3DVertexDeclaration9_GetDeclaration, 0x2000u, 4, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DVertexDeclaration9::GetDevice", t_IDirect3DVertexDeclaration9_GetDevice, 0x2000u, 3, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DVertexShader9::GetDevice", t_IDirect3DVertexShader9_GetDevice, 0x4000u, 3, D3D9_GENERATED, D3D9_RET_HRESULT},
@@ -2026,14 +1902,14 @@ const D3d9Method rt_d3d9_methods[] = {
     {"IDirect3DVolume9::GetDesc", t_IDirect3DVolume9_GetDesc, 0x1000u, 8, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DVolume9::GetDevice", t_IDirect3DVolume9_GetDevice, 0x1000u, 3, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DVolume9::GetPrivateData", t_IDirect3DVolume9_GetPrivateData, 0x1000u, 5, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DVolume9::LockBox", t_IDirect3DVolume9_LockBox, 0x1000u, 9, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DVolume9::LockBox", d3d9_manual_IDirect3DVolume9_LockBox, 0x1000u, 9, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DVolume9::SetPrivateData", d3d9_manual_IDirect3DVolume9_SetPrivateData, 0x1000u, 4, D3D9_MANUAL, D3D9_RET_HRESULT},
-    {"IDirect3DVolume9::UnlockBox", t_IDirect3DVolume9_UnlockBox, 0x1000u, 10, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DVolume9::UnlockBox", d3d9_manual_IDirect3DVolume9_UnlockBox, 0x1000u, 10, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IDirect3DVolumeTexture9::AddDirtyBox", t_IDirect3DVolumeTexture9_AddDirtyBox, 0x80u, 21, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DVolumeTexture9::GetLevelDesc", t_IDirect3DVolumeTexture9_GetLevelDesc, 0x80u, 17, D3D9_GENERATED, D3D9_RET_HRESULT},
     {"IDirect3DVolumeTexture9::GetVolumeLevel", t_IDirect3DVolumeTexture9_GetVolumeLevel, 0x80u, 18, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DVolumeTexture9::LockBox", t_IDirect3DVolumeTexture9_LockBox, 0x80u, 19, D3D9_GENERATED, D3D9_RET_HRESULT},
-    {"IDirect3DVolumeTexture9::UnlockBox", t_IDirect3DVolumeTexture9_UnlockBox, 0x80u, 20, D3D9_GENERATED, D3D9_RET_HRESULT},
+    {"IDirect3DVolumeTexture9::LockBox", d3d9_manual_IDirect3DVolumeTexture9_LockBox, 0x80u, 19, D3D9_MANUAL, D3D9_RET_HRESULT},
+    {"IDirect3DVolumeTexture9::UnlockBox", d3d9_manual_IDirect3DVolumeTexture9_UnlockBox, 0x80u, 20, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IUnknown::AddRef", t_IUnknown_AddRef, 0x1fffceu, 1, D3D9_GENERATED, D3D9_RET_U32},
     {"IUnknown::QueryInterface", d3d9_manual_IUnknown_QueryInterface, 0x1fffceu, 0, D3D9_MANUAL, D3D9_RET_HRESULT},
     {"IUnknown::Release", d3d9_manual_IUnknown_Release, 0x1fffceu, 2, D3D9_MANUAL, D3D9_RET_U32},

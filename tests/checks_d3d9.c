@@ -1412,3 +1412,95 @@ RT_CHECK(d3d9_upstream_releases_guest_lock_around_library_calls) {
     rt_handle_free(hwnd, RT_SDL_WINDOW);
     up_teardown();
 }
+
+// ---------------------------------------------------------------- verrous hors de l'espace invité
+// ABI amont : Lock rend de la mémoire hôte ordinaire, que d3d9_lock.c aliase
+// dans l'espace invité (mêmes pages physiques).
+typedef struct { void **vtbl; uint8_t *bits; uint32_t size, locks, unlocks; } HostBuffer;
+static int32_t hb_lock(HostBuffer *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
+    (void)size; (void)flags; ++self->locks; *out = self->bits + offset; return 0;
+}
+static int32_t hb_unlock(HostBuffer *self) { ++self->unlocks; return 0; }
+static int32_t hb_desc(HostBuffer *self, uint32_t *desc) { memset(desc, 0, 24); desc[4] = self->size; return 0; }
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostTexture;
+static int32_t ht_level_desc(HostTexture *self, uint32_t level, uint32_t *desc) {
+    assert(level == 1); memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+}
+static int32_t ht_lock(HostTexture *self, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    (void)flags; assert(level == 1);
+    size_t offset = rect ? (size_t)rect[1] / 4 * self->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
+    locked->Pitch = (int32_t)self->pitch; locked->pBits = self->bits + offset; return 0;
+}
+static int32_t ht_unlock(HostTexture *self, uint32_t level) { (void)self; assert(level == 1); return 0; }
+
+uint32_t rt_vm_mapped_bytes(void);   // vm.c
+RT_CHECK(d3d9_lock_aliases_host_memory) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    static void *buffer_vtbl_host[14], *texture_vtbl_host[22];
+    buffer_vtbl_host[11] = (void *)hb_lock; buffer_vtbl_host[12] = (void *)hb_unlock; buffer_vtbl_host[13] = (void *)hb_desc;
+    texture_vtbl_host[17] = (void *)ht_level_desc; texture_vtbl_host[19] = (void *)ht_lock; texture_vtbl_host[20] = (void *)ht_unlock;
+    HostBuffer vb = {buffer_vtbl_host, NULL, (uint32_t)(3 * page), 0, 0};
+    assert(!posix_memalign((void **)&vb.bits, page, vb.size));
+    memset(vb.bits, 0, vb.size);
+    assert((uintptr_t)vb.bits < (uintptr_t)M || (uintptr_t)vb.bits - (uintptr_t)M >= RT_VM_END);   // hors de l'espace invité
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(32), out = rt_alloc(4);
+    uint32_t before = rt_vm_mapped_bytes();
+
+    // Lock(offset 100, taille 0 = jusqu'à la fin) : alias, écritures vues des deux côtés.
+    W32(args, 100); W32(args + 4, 0); W32(args + 8, out); W32(args + 12, 0);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    uint32_t data = R32(out);
+    assert(c.eax == 0 && data >= RT_VM_BEGIN && data < RT_VM_END && GPTR(data) != vb.bits + 100);
+    rt_write_span(&c, data, vb.size - 100);   // toute la zone verrouillée est accessible à l'invité
+    W32(data, 0xdeadbeefu);
+    assert(vb.bits[100] == 0xef && vb.bits[103] == 0xde);
+    vb.bits[vb.size - 1] = 0x42;
+    assert(R8(data + vb.size - 101) == 0x42);
+    assert(rt_vm_mapped_bytes() > before);
+
+    // Verrou imbriqué : le premier pointeur reste valide jusqu'au dernier Unlock.
+    W32(args, 0); W32(args + 4, 16);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    uint32_t second = R32(out);
+    assert(c.eax == 0 && second && R8(second + 100) == 0xef);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && R32(data) == 0xdeadbeefu);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && vb.unlocks == 2 && rt_vm_mapped_bytes() == before);   // alias rendus
+
+    // Objet détruit encore verrouillé : alias rendus, compte oublié (adresse réutilisable).
+    W32(args, 0); W32(args + 4, 64);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() > before);
+    d3d9_lock_forget(&vb);
+    assert(rt_vm_mapped_bytes() == before);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);   // « nouvel » objet à la même adresse
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() == before);      // un seul Unlock suffit
+
+    // Texture DXT5, niveau 1, sous-rectangle : la zone va du premier bloc au dernier octet de la dernière rangée.
+    HostTexture tex = {texture_vtbl_host, NULL, 256, 64, 64, 0x35545844};
+    size_t tex_size = (size_t)tex.pitch * 16;
+    assert(!posix_memalign((void **)&tex.bits, page, tex_size));
+    memset(tex.bits, 0x11, tex_size);
+    uint32_t rect = rt_alloc(16), locked = rt_alloc(8);
+    W32(rect, 16); W32(rect + 4, 8); W32(rect + 8, 64); W32(rect + 12, 64);   // blocs (4..15, 2..15)
+    W32(args, 1); W32(args + 4, locked); W32(args + 8, rect); W32(args + 12, 0);
+    d3d9_manual_IDirect3DTexture9_LockRect(&c, &tex, args);
+    uint32_t pitch = R32(locked), bits = R32(locked + 4);
+    assert(c.eax == 0 && pitch == 256 && bits >= RT_VM_BEGIN && bits < RT_VM_END);
+    rt_write_span(&c, bits, 256 * 13 + 12 * 16);   // 14 rangées : 13 pleines + 12 blocs de la dernière
+    W8(bits + 256 * 13 + 12 * 16 - 1, 0x99);
+    assert(tex.bits[256 * 15 + 16 * 15 + 15] == 0x99);
+    W32(args, 1);
+    d3d9_manual_IDirect3DTexture9_UnlockRect(&c, &tex, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() == before);
+    rt_free(args); rt_free(out); rt_free(rect); rt_free(locked);
+    rt_guest_leave();
+    free(vb.bits); free(tex.bits);
+    up_teardown();
+}

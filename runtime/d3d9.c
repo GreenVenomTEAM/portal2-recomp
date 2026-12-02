@@ -9,15 +9,15 @@
 // - Deux ABI de bibliothèque, reconnues à leurs exports : la branche
 //   (libd3d9metal, d3d9metal_init + table D3D9MetalHost) et l'amont (libd3d9
 //   de mtld3d, Direct3DCreate9/Direct3DCreate9Ex seuls : HWND = NSView*,
-//   réglages par MTLD3D_CONFIG, verrou invité relâché autour de chaque appel).
+//   réglages par MTLD3D_CONFIG, verrou invité relâché autour de chaque appel,
+//   pointeurs de Lock hors de l'espace invité aliasés par d3d9_lock.c).
 // - Appels COM invités (cdecl, this en premier, l'appelant dépile) : chaque
 //   emplacement de vtable invitée est une adresse dynamique dont la route mène
 //   à d3d9_call puis au thunk généré (tools/gen_d3d9.py).
 // - Mandataires : voir d3d9_bridge.h. Table objet hôte → mandataire en
 //   adressage ouvert, sous le verrou invité.
-// - Lock : l'hôte doit rendre de la mémoire obtenue par alloc_app (projetée
-//   dans l'espace invité par rt_mmap) ; un pointeur hors de l'espace invité
-//   arrête le jeu avec un message explicite.
+// - Lock : voir d3d9_lock.c (branche : mémoire alloc_app rendue telle quelle ;
+//   amont : pages hôtes aliasées dans l'espace invité).
 // - Attentes hôtes (blocking_begin/end) : verrou invité relâché puis repris.
 //
 // SHIMS: Direct3DCreate9 Direct3DCreate9Ex
@@ -386,8 +386,8 @@ static int load_library(void) {
             configure_upstream();
             library_create = create; library_create_ex = create_ex; library_state = 1;
             rt_d3d9_unlocked_calls = 1;
-            fprintf(stderr, "d3d9: %s ready (upstream ABI: HWND is the NSView, guest lock released around calls; "
-                            "MTLD3D_CONFIG=%s)\n", library_path, getenv("MTLD3D_CONFIG"));
+            fprintf(stderr, "d3d9: %s ready (upstream ABI: HWND is the NSView, guest lock released around calls, "
+                            "Lock memory aliased; MTLD3D_CONFIG=%s)\n", library_path, getenv("MTLD3D_CONFIG"));
         } else if (init && create) {
             int status = 0;
             if (init != initialized) {
@@ -977,7 +977,7 @@ void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a) {
 void d3d9_manual_IUnknown_Release(CPU *c, void *self, uint32_t a) {
     uint32_t proxy = R32(a - 4);
     uint32_t count = host_release(self);
-    if (!count) drop(proxy);
+    if (!count) { drop(proxy); d3d9_lock_forget(self); }
     c->eax = count;
 }
 

@@ -43,7 +43,8 @@ released for the duration of the call.
 
 EXPR is a C expression over the other scalar parameters (by name); D(p) reads
 the guest DWORD pointed to by pointer parameter p (0 if NULL). Method suffixes:
-!manual (written in runtime/d3d9.c as d3d9_manual_<Interface>_<Method>),
+!manual (written in runtime/d3d9.c, or runtime/d3d9_lock.c for Lock/Unlock, as
+d3d9_manual_<Interface>_<Method>),
 !stub (E_NOTIMPL or 0, logged once).
 
     python3 tools/gen_d3d9.py            # writes runtime/d3d9_generated.{c,h}
@@ -226,39 +227,39 @@ interface IDirect3DBaseTexture9 : IDirect3DResource9 abstract {580CA87E-1D3C-4D5
 interface IDirect3DTexture9 : IDirect3DBaseTexture9 {85C31227-3DE5-4F00-9B3A-F11AC38C18B5}
     HRESULT GetLevelDesc(u Level, out:32 pDesc)
     HRESULT GetSurfaceLevel(u Level, child:IDirect3DSurface9 ppSurfaceLevel)
-    HRESULT LockRect(u Level, lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect(u Level)
+    HRESULT LockRect(u Level, lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect(u Level) !manual
     HRESULT AddDirtyRect(in:16 pDirtyRect)
 
 interface IDirect3DVolumeTexture9 : IDirect3DBaseTexture9 {2518526C-E789-4111-A7B9-47EF328D13E6}
     HRESULT GetLevelDesc(u Level, out:28 pDesc)
     HRESULT GetVolumeLevel(u Level, child:IDirect3DVolume9 ppVolumeLevel)
-    HRESULT LockBox(u Level, lockbox pLockedVolume, in:24 pBox, u Flags)
-    HRESULT UnlockBox(u Level)
+    HRESULT LockBox(u Level, lockbox pLockedVolume, in:24 pBox, u Flags) !manual
+    HRESULT UnlockBox(u Level) !manual
     HRESULT AddDirtyBox(in:24 pDirtyBox)
 
 interface IDirect3DCubeTexture9 : IDirect3DBaseTexture9 {FFF32F81-D953-473A-9223-93D652ABA93F}
     HRESULT GetLevelDesc(u Level, out:32 pDesc)
     HRESULT GetCubeMapSurface(u FaceType, u Level, child:IDirect3DSurface9 ppCubeMapSurface)
-    HRESULT LockRect(u FaceType, u Level, lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect(u FaceType, u Level)
+    HRESULT LockRect(u FaceType, u Level, lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect(u FaceType, u Level) !manual
     HRESULT AddDirtyRect(u FaceType, in:16 pDirtyRect)
 
 interface IDirect3DVertexBuffer9 : IDirect3DResource9 {B64BB1B5-FD70-4DF6-BF91-19D0A12455E3}
-    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags)
-    HRESULT Unlock()
+    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags) !manual
+    HRESULT Unlock() !manual
     HRESULT GetDesc(out:24 pDesc)
 
 interface IDirect3DIndexBuffer9 : IDirect3DResource9 {7C9DD65E-D3F7-4529-ACEE-785830ACDE35}
-    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags)
-    HRESULT Unlock()
+    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags) !manual
+    HRESULT Unlock() !manual
     HRESULT GetDesc(out:20 pDesc)
 
 interface IDirect3DSurface9 : IDirect3DResource9 {0CFBAF3A-9FF6-429A-99B3-A2796AF8B89B}
     HRESULT GetContainer(in:16 riid, u ppContainer) !manual
     HRESULT GetDesc(out:32 pDesc)
-    HRESULT LockRect(lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect()
+    HRESULT LockRect(lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect() !manual
     HRESULT GetDC(u phdc) !stub
     HRESULT ReleaseDC(u hdc) !stub
 
@@ -269,8 +270,8 @@ interface IDirect3DVolume9 : IUnknown {24F416E6-1F67-4AA7-B88E-D33F6F3128A1}
     HRESULT FreePrivateData(in:16 refguid)
     HRESULT GetContainer(in:16 riid, u ppContainer) !manual
     HRESULT GetDesc(out:28 pDesc)
-    HRESULT LockBox(lockbox pLockedVolume, in:24 pBox, u Flags)
-    HRESULT UnlockBox()
+    HRESULT LockBox(lockbox pLockedVolume, in:24 pBox, u Flags) !manual
+    HRESULT UnlockBox() !manual
 
 interface IDirect3DVertexDeclaration9 : IUnknown {DD13C59C-36FA-4098-A8FB-C7ED39DC8546}
     HRESULT GetDevice(pp:IDirect3DDevice9 ppDevice)
