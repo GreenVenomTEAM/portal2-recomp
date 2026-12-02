@@ -26,7 +26,11 @@
 
 // ---------------------------------------------------------------- alias
 typedef struct { void *object; uint32_t sub, base, span; } Alias;   // base, span : plage invitée
-typedef struct { void *object; uint32_t sub, count; } Held;         // verrous en cours par sous-ressource
+// Interface du verrou : un niveau se verrouille par son conteneur
+// (LockRect / LockBox avec niveau) ou par lui-même (surface, volume), et peut
+// se déverrouiller par l'autre (cross_release).
+enum { HELD_PLAIN, HELD_TEXTURE, HELD_CUBE, HELD_LEVEL };
+typedef struct { void *object; uint32_t sub, count, kind; } Held;   // verrous en cours par sous-ressource
 
 static Alias *aliases;
 static Held *held;
@@ -42,11 +46,16 @@ static void *grow(void *array, size_t *capacity, size_t item) {
     return bigger;
 }
 
-static void hold(void *object, uint32_t sub) {
+static void hold(void *object, uint32_t sub, uint32_t kind) {
     for (size_t i = 0; i < held_count; ++i)
         if (held[i].object == object && held[i].sub == sub) { ++held[i].count; return; }
     if (held_count == held_capacity) held = grow(held, &held_capacity, sizeof(*held));
-    held[held_count++] = (Held){object, sub, 1};
+    held[held_count++] = (Held){object, sub, 1, kind};
+}
+static int is_held(const void *object, uint32_t sub) {
+    for (size_t i = 0; i < held_count; ++i)
+        if (held[i].object == object && held[i].sub == sub) return 1;
+    return 0;
 }
 
 // Rend les alias de object (de la sous-ressource sub, ou de toutes si every).
@@ -197,8 +206,8 @@ static void need(CPU *c, int32_t hr) {
     if (hr < 0) rt_trapf(c, "D3D9 bridge: GetDesc failed while sizing a lock alias");
 }
 static int needs_alias(int32_t hr, const void *bits) { return hr >= 0 && bits && !in_guest(bits) && aliasing(); }
-static void note_lock(int32_t hr, void *self, uint32_t sub) {
-    if (hr >= 0 && aliasing()) hold(self, sub);
+static void note_lock(int32_t hr, void *self, uint32_t sub, uint32_t kind) {
+    if (hr >= 0 && aliasing()) hold(self, sub, kind);
 }
 
 static void buffer_lock(CPU *c, void *self, uint32_t a) {
@@ -216,16 +225,55 @@ static void buffer_lock(CPU *c, void *self, uint32_t a) {
         }
         guest = guest_view(c, self, 0, bits, length);
     }
-    note_lock(hr, self, 0);
+    note_lock(hr, self, 0, HELD_PLAIN);
     if (g_data) W32(g_data, hr >= 0 ? guest : 0);
     c->eax = (uint32_t)hr;
 }
-static void unlock(CPU *c, void *self, uint32_t slot, uint32_t sub, int arguments, uint32_t a0, uint32_t a1) {
+_Static_assert(D3D9_SLOT_IDirect3DTexture9_GetSurfaceLevel == D3D9_SLOT_IDirect3DVolumeTexture9_GetVolumeLevel, "level slots");
+// Niveau sub du conteneur (GetSurfaceLevel / GetVolumeLevel, ou
+// GetCubeMapSurface avec sub = face << 16 | niveau). Seule l'adresse sert :
+// la référence prise est rendue aussitôt (le conteneur garde ses niveaux).
+static void *level_of(void *container, uint32_t kind, uint32_t sub) {
+    void *level = NULL;
+    int32_t hr = kind == HELD_CUBE
+        ? D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void **))D3D9_VTBL(container)[
+              D3D9_SLOT_IDirect3DCubeTexture9_GetCubeMapSurface])(container, sub >> 16, sub & 0xffff, &level))
+        : D3D9_HOST(((int32_t (*)(void *, uint32_t, void **))D3D9_VTBL(container)[
+              D3D9_SLOT_IDirect3DTexture9_GetSurfaceLevel])(container, sub, &level));
+    if (hr < 0 || !level) return NULL;
+    D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(level)[2])(level));
+    return level;
+}
+// Unlock par l'autre interface que le Lock (Texture9::LockRect puis
+// Surface9::UnlockRect du même niveau, ou l'inverse) : la sous-ressource est
+// la même, son verrou est rendu. Les candidats sont copiés avant les appels à
+// la bibliothèque (qui relâchent le verrou invité) ; release recherche à nouveau.
+static void cross_release(void *self, uint32_t sub, uint32_t kind) {
+    enum { MAX = 32 };
+    Held candidates[MAX];
+    size_t n = 0;
+    if (kind == HELD_LEVEL) {   // self est un niveau : verrou pris par son conteneur ?
+        void *parent = (void *)d3d9_parent_of(self);
+        for (size_t i = 0; parent && i < held_count && n < MAX; ++i)
+            if (held[i].object == parent && (held[i].kind == HELD_TEXTURE || held[i].kind == HELD_CUBE)) candidates[n++] = held[i];
+        for (size_t i = 0; i < n; ++i)
+            if (level_of(parent, candidates[i].kind, candidates[i].sub) == self) { release(parent, candidates[i].sub); return; }
+    } else if (kind == HELD_TEXTURE || kind == HELD_CUBE) {   // self est un conteneur : verrou pris par le niveau ?
+        for (size_t i = 0; i < held_count && !n; ++i)
+            if (held[i].kind == HELD_LEVEL && d3d9_parent_of(held[i].object) == self) n = 1;
+        void *level = n ? level_of(self, kind, sub) : NULL;
+        if (level && is_held(level, 0)) release(level, 0);
+    }
+}
+static void unlock(CPU *c, void *self, uint32_t slot, uint32_t sub, uint32_t kind, int arguments, uint32_t a0, uint32_t a1) {
     int32_t hr;
     if (arguments == 0) hr = D3D9_HOST(((int32_t (*)(void *))D3D9_VTBL(self)[slot])(self));
     else if (arguments == 1) hr = D3D9_HOST(((int32_t (*)(void *, uint32_t))D3D9_VTBL(self)[slot])(self, a0));
     else hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t))D3D9_VTBL(self)[slot])(self, a0, a1));
-    if (hr >= 0 && held_count) release(self, sub);
+    if (hr >= 0 && held_count) {
+        if (is_held(self, sub)) release(self, sub);
+        else cross_release(self, sub, kind);
+    }
     c->eax = (uint32_t)hr;
 }
 
@@ -235,14 +283,14 @@ _Static_assert(D3D9_SLOT_IDirect3DVertexBuffer9_Lock == D3D9_SLOT_IDirect3DIndex
 void d3d9_manual_IDirect3DVertexBuffer9_Lock(CPU *c, void *self, uint32_t a) { buffer_lock(c, self, a); }
 void d3d9_manual_IDirect3DIndexBuffer9_Lock(CPU *c, void *self, uint32_t a) { buffer_lock(c, self, a); }
 void d3d9_manual_IDirect3DVertexBuffer9_Unlock(CPU *c, void *self, uint32_t a) {
-    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DVertexBuffer9_Unlock, 0, 0, 0, 0);
+    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DVertexBuffer9_Unlock, 0, HELD_PLAIN, 0, 0, 0);
 }
 void d3d9_manual_IDirect3DIndexBuffer9_Unlock(CPU *c, void *self, uint32_t a) {
-    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DIndexBuffer9_Unlock, 0, 0, 0, 0);
+    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DIndexBuffer9_Unlock, 0, HELD_PLAIN, 0, 0, 0);
 }
 
 // LockRect commun : desc donne format et taille du niveau (lue seulement pour un alias).
-static void rect_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint32_t g_rect, const SurfaceDesc *desc,
+static void rect_lock(CPU *c, void *self, uint32_t sub, uint32_t kind, uint32_t g_locked, uint32_t g_rect, const SurfaceDesc *desc,
                       int32_t hr, const D3d9HostLocked *locked) {
     uint32_t guest = 0;
     if (hr >= 0 && locked->pBits) {
@@ -252,7 +300,7 @@ static void rect_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint3
             ? rect_length(desc->Format, (uint32_t)locked->Pitch, desc->Width, desc->Height, rect, 1) : 0;
         guest = guest_view(c, self, sub, locked->pBits, length);
     }
-    note_lock(hr, self, sub);
+    note_lock(hr, self, sub, kind);
     if (g_locked) {
         W32(g_locked, hr >= 0 ? (uint32_t)locked->Pitch : 0);
         W32(g_locked + 4, hr >= 0 ? guest : 0);
@@ -270,11 +318,11 @@ void d3d9_manual_IDirect3DTexture9_LockRect(CPU *c, void *self, uint32_t a) {
     SurfaceDesc desc = {0};
     if (needs_alias(hr, locked.pBits))
         need(c, D3D9_HOST(((LevelDescFn)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DTexture9_GetLevelDesc])(self, level, &desc)));
-    rect_lock(c, self, level, g_locked, g_rect, &desc, hr, &locked);
+    rect_lock(c, self, level, HELD_TEXTURE, g_locked, g_rect, &desc, hr, &locked);
 }
 void d3d9_manual_IDirect3DTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
     uint32_t level = R32(a + 0);
-    unlock(c, self, D3D9_SLOT_IDirect3DTexture9_UnlockRect, level, 1, level, 0);
+    unlock(c, self, D3D9_SLOT_IDirect3DTexture9_UnlockRect, level, HELD_TEXTURE, 1, level, 0);
 }
 void d3d9_manual_IDirect3DCubeTexture9_LockRect(CPU *c, void *self, uint32_t a) {
     uint32_t face = R32(a + 0), level = R32(a + 4), g_locked = R32(a + 8), g_rect = R32(a + 12), flags = R32(a + 16);
@@ -286,11 +334,11 @@ void d3d9_manual_IDirect3DCubeTexture9_LockRect(CPU *c, void *self, uint32_t a) 
     SurfaceDesc desc = {0};
     if (needs_alias(hr, locked.pBits))
         need(c, D3D9_HOST(((LevelDescFn)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DCubeTexture9_GetLevelDesc])(self, level, &desc)));
-    rect_lock(c, self, face << 16 | level, g_locked, g_rect, &desc, hr, &locked);
+    rect_lock(c, self, face << 16 | level, HELD_CUBE, g_locked, g_rect, &desc, hr, &locked);
 }
 void d3d9_manual_IDirect3DCubeTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
     uint32_t face = R32(a + 0), level = R32(a + 4);
-    unlock(c, self, D3D9_SLOT_IDirect3DCubeTexture9_UnlockRect, face << 16 | level, 2, face, level);
+    unlock(c, self, D3D9_SLOT_IDirect3DCubeTexture9_UnlockRect, face << 16 | level, HELD_CUBE, 2, face, level);
 }
 void d3d9_manual_IDirect3DSurface9_LockRect(CPU *c, void *self, uint32_t a) {
     uint32_t g_locked = R32(a + 0), g_rect = R32(a + 4), flags = R32(a + 8);
@@ -302,14 +350,14 @@ void d3d9_manual_IDirect3DSurface9_LockRect(CPU *c, void *self, uint32_t a) {
     SurfaceDesc desc = {0};
     if (needs_alias(hr, locked.pBits))
         need(c, D3D9_HOST(((DescFn)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DSurface9_GetDesc])(self, &desc)));
-    rect_lock(c, self, 0, g_locked, g_rect, &desc, hr, &locked);
+    rect_lock(c, self, 0, HELD_LEVEL, g_locked, g_rect, &desc, hr, &locked);
 }
 void d3d9_manual_IDirect3DSurface9_UnlockRect(CPU *c, void *self, uint32_t a) {
-    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DSurface9_UnlockRect, 0, 0, 0, 0);
+    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DSurface9_UnlockRect, 0, HELD_LEVEL, 0, 0, 0);
 }
 
 // LockBox : SlicePitch par tranche, puis comme un rectangle.
-static void box_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint32_t g_box, const VolumeDesc *desc,
+static void box_lock(CPU *c, void *self, uint32_t sub, uint32_t kind, uint32_t g_locked, uint32_t g_box, const VolumeDesc *desc,
                      int32_t hr, const D3d9HostLocked *locked) {
     uint32_t guest = 0;
     if (hr >= 0 && locked->pBits && needs_alias(hr, locked->pBits)) {
@@ -323,7 +371,7 @@ static void box_lock(CPU *c, void *self, uint32_t sub, uint32_t g_locked, uint32
     } else if (hr >= 0 && locked->pBits) {
         guest = guest_view(c, self, sub, locked->pBits, 0);
     }
-    note_lock(hr, self, sub);
+    note_lock(hr, self, sub, kind);
     if (g_locked) {
         W32(g_locked, hr >= 0 ? (uint32_t)locked->Pitch : 0);
         W32(g_locked + 4, hr >= 0 ? (uint32_t)locked->SlicePitch : 0);
@@ -341,11 +389,11 @@ void d3d9_manual_IDirect3DVolumeTexture9_LockBox(CPU *c, void *self, uint32_t a)
     VolumeDesc desc = {0};
     if (needs_alias(hr, locked.pBits))
         need(c, D3D9_HOST(((LevelDescFn)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DVolumeTexture9_GetLevelDesc])(self, level, &desc)));
-    box_lock(c, self, level, g_locked, g_box, &desc, hr, &locked);
+    box_lock(c, self, level, HELD_TEXTURE, g_locked, g_box, &desc, hr, &locked);
 }
 void d3d9_manual_IDirect3DVolumeTexture9_UnlockBox(CPU *c, void *self, uint32_t a) {
     uint32_t level = R32(a + 0);
-    unlock(c, self, D3D9_SLOT_IDirect3DVolumeTexture9_UnlockBox, level, 1, level, 0);
+    unlock(c, self, D3D9_SLOT_IDirect3DVolumeTexture9_UnlockBox, level, HELD_TEXTURE, 1, level, 0);
 }
 void d3d9_manual_IDirect3DVolume9_LockBox(CPU *c, void *self, uint32_t a) {
     uint32_t g_locked = R32(a + 0), g_box = R32(a + 4), flags = R32(a + 8);
@@ -357,8 +405,8 @@ void d3d9_manual_IDirect3DVolume9_LockBox(CPU *c, void *self, uint32_t a) {
     VolumeDesc desc = {0};
     if (needs_alias(hr, locked.pBits))
         need(c, D3D9_HOST(((DescFn)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DVolume9_GetDesc])(self, &desc)));
-    box_lock(c, self, 0, g_locked, g_box, &desc, hr, &locked);
+    box_lock(c, self, 0, HELD_LEVEL, g_locked, g_box, &desc, hr, &locked);
 }
 void d3d9_manual_IDirect3DVolume9_UnlockBox(CPU *c, void *self, uint32_t a) {
-    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DVolume9_UnlockBox, 0, 0, 0, 0);
+    (void)a; unlock(c, self, D3D9_SLOT_IDirect3DVolume9_UnlockBox, 0, HELD_LEVEL, 0, 0, 0);
 }

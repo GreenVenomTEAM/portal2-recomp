@@ -113,6 +113,7 @@ extern int (*rt_d3d9_window_gamma_get)(void *window, uint16_t *ramp);
 void *d3d9_locked_in(CPU *c, uint32_t guest, D3d9HostLocked *host, uint32_t guest_size);
 void d3d9_lockrect_out(CPU *c, uint32_t guest, const D3d9HostLocked *host, int ok);
 void d3d9_lockbox_out(CPU *c, uint32_t guest, const D3d9HostLocked *host, int ok);
+const void *d3d9_parent_of(const void *host);   // conteneur (GetSurfaceLevel, GetCubeMapSurface)
 void d3d9_lock_forget(void *object);   // d3d9_lock.c : dernier Release d'un objet hôte
 const void *d3d9_shader(CPU *c, uint32_t guest);
 const void *d3d9_decl(CPU *c, uint32_t guest);

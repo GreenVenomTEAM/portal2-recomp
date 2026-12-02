@@ -1704,6 +1704,53 @@ RT_CHECK(d3d9_lock_alias_released_with_its_group) {
     up_teardown();
 }
 
+// LockRect par la texture, UnlockRect par la surface du niveau (et l'inverse) :
+// même sous-ressource, l'alias est rendu.
+static int32_t grp_tex_level_desc(Fake *self, uint32_t level, uint32_t *desc) { return grp_surf_desc(self, desc + 0 * level); }
+static int32_t grp_tex_lock(Fake *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    assert(level == 0); return grp_surf_lock(self, locked, rect, flags);
+}
+static int32_t grp_unlock_level(Fake *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
+static int32_t grp_unlock(Fake *self) { (void)self; return 0; }
+RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(grp_tex_vtbl, 22); fill(grp_surf_vtbl, 17);
+    grp_tex_vtbl[1] = (void *)f_addref; grp_tex_vtbl[2] = (void *)f_release; grp_tex_vtbl[10] = (void *)f_get_type;
+    grp_tex_vtbl[17] = (void *)grp_tex_level_desc; grp_tex_vtbl[18] = (void *)grp_level;
+    grp_tex_vtbl[19] = (void *)grp_tex_lock; grp_tex_vtbl[20] = (void *)grp_unlock_level;
+    grp_surf_vtbl[1] = (void *)grp_surf_addref; grp_surf_vtbl[2] = (void *)grp_surf_release;
+    grp_surf_vtbl[12] = (void *)grp_surf_desc; grp_surf_vtbl[13] = (void *)grp_surf_lock; grp_surf_vtbl[14] = (void *)grp_unlock;
+    grp_tex = (Fake){grp_tex_vtbl, 0, 3, NULL, NULL}; grp_surf = (Fake){grp_surf_vtbl, 0, 1, NULL, NULL};
+    up_device_vtbl[23] = (void *)up_create_texture;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax);
+    up_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &up_device, D3D9_IDirect3DDevice9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t before = rt_vm_mapped_bytes();
+    assert(CALL(dev, IDirect3DDevice9, CreateTexture, 64, 64, 1, 0, 21, 1, out, 0).eax == 0);
+    uint32_t tex = R32(out);
+    assert(CALL(tex, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    for (int round = 0; round < 3; ++round) {   // l'alias ne s'accumule pas
+        assert(CALL(tex, IDirect3DTexture9, LockRect, 0, locked, 0, 0).eax == 0 && R32(locked + 4));
+        assert(rt_vm_mapped_bytes() > before);
+        assert(CALL0(level, IDirect3DSurface9, UnlockRect).eax == 0 && rt_vm_mapped_bytes() == before);
+        assert(CALL(level, IDirect3DSurface9, LockRect, locked, 0, 0).eax == 0 && rt_vm_mapped_bytes() > before);
+        assert(CALL(tex, IDirect3DTexture9, UnlockRect, 0).eax == 0 && rt_vm_mapped_bytes() == before);
+    }
+    assert(CALL0(level, IUnknown, Release).eax == 1);
+    assert(CALL0(tex, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    free(grp_bits);
+    up_teardown();
+}
+
 // Dernier Release en cours sur un thread (verrou invité relâché) pendant
 // qu'un autre reçoit un objet à la même adresse : il ne doit pas recevoir
 // l'ancien mandataire, que le premier va retirer.

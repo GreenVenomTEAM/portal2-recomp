@@ -469,6 +469,11 @@ static Entry *find(const void *host) {
         if (!entries[i].host) return NULL;
     }
 }
+// Conteneur d'un objet ponté (niveau de texture, face de cube), sous le verrou invité.
+const void *d3d9_parent_of(const void *host) {
+    const Entry *e = host ? find(host) : NULL;
+    return e ? e->parent : NULL;
+}
 // Agrandit, ou réorganise à taille égale quand ce sont surtout des pierres
 // tombales qui remplissent la table (création et libération en boucle).
 static int grow(void) {
