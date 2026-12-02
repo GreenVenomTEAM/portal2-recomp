@@ -2005,3 +2005,68 @@ RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_a_child_proxy) {
     rt_guest_leave();
     up_teardown();
 }
+
+// Appareil plein écran créé à l'adresse d'un ancien dont le dernier Release
+// est en cours : l'état publié pour le neuf survit au retrait de l'ancien.
+static int32_t fx_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+                                void **out) {
+    (void)self; (void)adapter; (void)type; (void)focus; (void)flags;
+    up_note(); assert(pp->Windowed == 1);
+    *out = &fx_device; return 0;   // compte posé après le Release de l'ancien (même Fake)
+}
+static uint32_t fx_old_proxy;
+static void *fx_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();   // sans CALL : la pile de test sert au thread principal
+    CPU c; rt_cpu_reset(&c);
+    uint32_t frame = rt_alloc(8);
+    W32(frame, fx_old_proxy);
+    d3d9_manual_IUnknown_Release(&c, &fx_device, frame + 4);
+    assert(c.eax == 0);
+    rt_free(frame);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_fullscreen_state_survives_an_older_release) {
+    up_setup();
+    fill(fx_vtbl, 134); fill(fx_chain_vtbl, 12);
+    fx_vtbl[1] = fx_chain_vtbl[1] = (void *)up_addref; fx_vtbl[2] = (void *)race_release; fx_chain_vtbl[2] = (void *)up_release;
+    fx_vtbl[14] = (void *)fx_get_chain;
+    fx_chain_vtbl[8] = (void *)fx_chain_device; fx_chain_vtbl[9] = (void *)fx_chain_params;
+    up_d3d_vtbl[16] = (void *)fx_create_device;
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t d3d = c.eax;
+    fx_device.refs = 1;
+    fx_old_proxy = d3d9_proxy(&c, &fx_device, D3D9_IDirect3DDevice9);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, fx_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    uint32_t pp = SCRATCH, out = SCRATCH + 0x200;
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 0); W32(pp + 0x30, 60);   // plein écran
+    assert(CALL(d3d, IDirect3D9, CreateDevice, 0, 1, hwnd, 0x40, pp, out).eax == 0);
+    uint32_t dev = R32(out);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    fx_device.refs = 1;   // le nouvel appareil
+    rt_guest_enter();
+    assert(R32(dev + 4) == tag(D3D9_IDirect3DDevice9));
+    assert(CALL(dev, IDirect3DDevice9, GetSwapChain, 0, out).eax == 0);
+    uint32_t implicit = R32(out);
+    assert(fx_windowed(implicit) == (0 | 60u << 1));   // état du nouvel appareil, pas effacé
+    assert(CALL0(implicit, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    assert(CALL0(d3d, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
+}

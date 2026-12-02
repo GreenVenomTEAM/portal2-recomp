@@ -66,8 +66,8 @@ static void t_IDirect3D9_CreateDevice(CPU *c, void *self, uint32_t a) {
     D3d9HostParams h_pPresentationParameters; void *a_pPresentationParameters = d3d9_params_in(c, g_pPresentationParameters, &h_pPresentationParameters, 1);
     void *h_ppReturnedDeviceInterface = NULL, **a_ppReturnedDeviceInterface = d3d9_out_slot(c, g_ppReturnedDeviceInterface) ? &h_ppReturnedDeviceInterface : NULL;
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *, uint32_t, void *, void **))D3D9_VTBL(self)[16])(self, a_Adapter, a_DeviceType, a_hFocusWindow, a_BehaviorFlags, a_pPresentationParameters, a_ppReturnedDeviceInterface));
-    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_ppReturnedDeviceInterface);
     d3d9_iface_out(c, g_ppReturnedDeviceInterface, h_ppReturnedDeviceInterface, D3D9_IDirect3DDevice9);
+    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_ppReturnedDeviceInterface);
     c->eax = (uint32_t)hr;
 }
 
@@ -132,8 +132,8 @@ static void t_IDirect3D9Ex_CreateDeviceEx(CPU *c, void *self, uint32_t a) {
     void *a_pFullscreenDisplayMode = d3d9_fullscreen_mode_in(c, g_pFullscreenDisplayMode);
     void *h_ppReturnedDeviceInterface = NULL, **a_ppReturnedDeviceInterface = d3d9_out_slot(c, g_ppReturnedDeviceInterface) ? &h_ppReturnedDeviceInterface : NULL;
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *, uint32_t, void *, void *, void **))D3D9_VTBL(self)[20])(self, a_Adapter, a_DeviceType, a_hFocusWindow, a_BehaviorFlags, a_pPresentationParameters, a_pFullscreenDisplayMode, a_ppReturnedDeviceInterface));
-    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_ppReturnedDeviceInterface);
     d3d9_iface_out(c, g_ppReturnedDeviceInterface, h_ppReturnedDeviceInterface, D3D9_IDirect3DDevice9Ex);
+    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_ppReturnedDeviceInterface);
     c->eax = (uint32_t)hr;
 }
 
@@ -271,8 +271,8 @@ static void t_IDirect3DDevice9_CreateAdditionalSwapChain(CPU *c, void *self, uin
     D3d9HostParams h_pPresentationParameters; void *a_pPresentationParameters = d3d9_params_in(c, g_pPresentationParameters, &h_pPresentationParameters, 1);
     void *h_pSwapChain = NULL, **a_pSwapChain = d3d9_out_slot(c, g_pSwapChain) ? &h_pSwapChain : NULL;
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void **))D3D9_VTBL(self)[13])(self, a_pPresentationParameters, a_pSwapChain));
-    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_pSwapChain);
     d3d9_iface_out(c, g_pSwapChain, h_pSwapChain, D3D9_IDirect3DSwapChain9);
+    if (hr >= 0) d3d9_params_out(c, g_pPresentationParameters, &h_pPresentationParameters, h_pSwapChain);
     c->eax = (uint32_t)hr;
 }
 

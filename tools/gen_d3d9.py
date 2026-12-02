@@ -30,7 +30,8 @@ Argument kinds (one stack word each; d3d9 has no 64-bit argument):
   params, params_out D3DPRESENT_PARAMETERS (56 bytes i386, 64 arm64) in/out, out;
                      the fullscreen state the guest asked for is kept per
                      object: the returned interface (pp) if the method has
-                     one, else self
+                     one, else self; published once that interface's proxy
+                     is settled
   fsmode             D3DDISPLAYMODEEX * of CreateDeviceEx/ResetEx (24 bytes),
                      after the params: NULL when the bridge turned that
                      fullscreen request into a windowed one (upstream ABI)
@@ -479,7 +480,7 @@ def thunk(interfaces, method):
             lines.append(f'    uint32_t a_{p.name} = R32(a + {4 * i});')
         else:
             lines.append(f'    uint32_t g_{p.name} = R32(a + {4 * i});')
-    after, call_args, types = [], [], []
+    after, late, call_args, types = [], [], [], []
     for p in method.params:       # scalaires d'abord : les tailles les citent
         if p.kind == 'i':
             lines.append(f'    int32_t a_{p.name} = (int32_t)g_{p.name};')
@@ -517,7 +518,9 @@ def thunk(interfaces, method):
         elif p.kind in ('params', 'params_out'):
             owner = next((f'h_{q.name}' for q in method.params if q.kind == 'pp'), 'self')
             lines.append(f'    D3d9HostParams h_{n}; void *a_{n} = d3d9_params_in(c, g_{n}, &h_{n}, {int(p.kind == "params")});')
-            after.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n}, {owner});')
+            # Après le mandataire rendu (d3d9_iface_out attend la fin d'un dernier
+            # Release à la même adresse, dont le retrait effacerait l'état publié).
+            late.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n}, {owner});')
         elif p.kind == 'fsmode':
             if not any(q.kind == 'params' for q in method.params[:method.params.index(p)]):
                 raise SystemExit(f'{method.full} : fsmode sans params avant lui')
@@ -540,6 +543,7 @@ def thunk(interfaces, method):
         call_args.append(f'a_{n}')
         types.append('void **' if p.kind in ('pp', 'child', 'owned', 'lockptr') else
                      'const void *' if p.kind in ('shader', 'decl', 'rgndata') else ctype(p))
+    after += late
     rtype = RETURNS[method.ret]
     signature = f'{rtype} (*)({", ".join(["void *"] + types)})'
     call = f'(({signature})D3D9_VTBL(self)[{method.slot}])({", ".join(["self"] + call_args)})'
