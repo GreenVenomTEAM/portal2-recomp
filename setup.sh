@@ -204,6 +204,35 @@ portal2_data_ready() {
     [ -f "$1/portal2/pak01_dir.vpk" ] && [ -d "$1/platform" ] && [ -f "$item" ] && [ -r "$item" ] && [ -s "$item" ]
 }
 
+# Portal Stories: Mel's gameinfo.txt also mounts portal2/, portal2_dlc2/ and
+# platform/. A Steam install has them; data depot 317401 alone only has
+# portal_stories/. The missing ones come from the Portal 2 game data.
+MEL_SHARED_DIRS=(portal2 portal2_dlc2 platform)
+mel_missing_dirs() {  # Mel folder -> names of the shared folders it lacks
+    local d
+    for d in "${MEL_SHARED_DIRS[@]}"; do [ -d "$1/$d" ] || echo "$d"; done
+}
+portal2_data_dir() {  # -> Portal 2 game data folder, empty when not found
+    local c
+    for c in "$(config_get portal2 game_root)" "$STEAM_SUPPORT/steamapps/common/Portal 2" "$(find_depot 620 621)"; do
+        [ -n "$c" ] && portal2_data_ready "$c" && { echo "$c"; return 0; }
+    done
+    return 0
+}
+compose_mel_root() {  # Mel folder -> folder of links: Mel's entries, plus Portal 2's missing shared folders
+    local mel="$1" portal2 root entry d
+    portal2="$(portal2_data_dir)"
+    root="$DEPS/mel-game-root"
+    rm -rf "$root"; mkdir -p "$root"
+    for entry in "$mel"/*; do
+        [ -e "$entry" ] && ln -s "$entry" "$root/$(basename "$entry")"
+    done
+    for d in $(mel_missing_dirs "$mel"); do
+        ln -s "$portal2/$d" "$root/$d"
+    done
+    (cd "$root" && pwd)
+}
+
 locate() {  # game id [game folder [Linux folder]] -> FOUND_GAME FOUND_LINUX (empty when not found)
     local c incomplete=""
     FOUND_GAME="${2:-}"; FOUND_LINUX="${3:-}"
@@ -339,8 +368,13 @@ check_game() {  # game id -> dies unless FOUND_GAME and FOUND_LINUX are that gam
   pass the game folder, or fetch it:
   open steam://open/console, type: download_depot 317400 317401   (about 8.6 GB), wait for
   'Depot download complete', then re-run."
-        [ -f "$FOUND_GAME/portal_stories/gameinfo.txt" ] && [ -f "$FOUND_GAME/portal_stories/bin/server.so" ] && [ -d "$FOUND_GAME/platform" ] \
-            || die "$FOUND_GAME does not look like Portal Stories: Mel (needs portal_stories/gameinfo.txt, portal_stories/bin/server.so and platform/)"
+        [ -f "$FOUND_GAME/portal_stories/gameinfo.txt" ] && [ -f "$FOUND_GAME/portal_stories/bin/server.so" ] \
+            || die "$FOUND_GAME does not look like Portal Stories: Mel (needs portal_stories/gameinfo.txt and portal_stories/bin/server.so)"
+        if [ -n "$(mel_missing_dirs "$FOUND_GAME")" ] && [ -z "$(portal2_data_dir)" ]; then
+            die "$FOUND_GAME has no $(mel_missing_dirs "$FOUND_GAME" | tr '\n' ' ')folder (data depot 317401 only has portal_stories/).
+  Mel takes them from Portal 2: install Portal 2 with Steam (or download_depot 620 621), or install
+  Portal Stories: Mel with Steam, then re-run."
+        fi
         [ -n "$FOUND_LINUX" ] || die "Portal Stories: Mel's Linux binaries not found. Fetch them with your Steam account:
   open steam://open/console, type: download_depot 317400 317404   (about 90 MB), wait for
   'Depot download complete', then re-run (or pass that folder as the second argument)."
@@ -407,6 +441,16 @@ for id in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
     warn "$SKIPPED_NOTE"
 done
 IOS_SELECTED=()
+for i in "${!SELECTED[@]}"; do
+    if [ "${SELECTED[$i]}" = mel ] && [ -n "$(mel_missing_dirs "${GAME_DIRS[$i]}")" ]; then
+        missing="$(mel_missing_dirs "${GAME_DIRS[$i]}" | tr '\n' ' ')"
+        echo "  ${missing}from Portal 2: $(portal2_data_dir)"
+        if [ $DETECT = 0 ]; then
+            GAME_DIRS[$i]="$(compose_mel_root "${GAME_DIRS[$i]}")"
+            echo "  game data (Mel + Portal 2 links): ${GAME_DIRS[$i]}"
+        fi
+    fi
+done
 for id in "${SELECTED[@]}"; do
     [ "$id" = mel ] || IOS_SELECTED+=("$id")
 done
@@ -465,8 +509,13 @@ done
 # --- Linux i386 system libraries for Portal Stories: Mel (libstdc++, libgcc_s)
 # Mel's Linux binaries link dynamically against libstdc++.so.6 and libgcc_s.so.1
 # (Portal 2 links them statically). Extracted from Debian bullseye's gcc-10 i386
-# packages (SHA-256 checked) into deps/debian-i386/lib.
-DEBIAN_GCC10_URL="https://deb.debian.org/debian/pool/main/g/gcc-10"
+# packages (SHA-256 checked) into deps/debian-i386/lib. These versions will
+# leave deb.debian.org one day: the dated snapshot.debian.org copy (the same
+# files, same SHA-256) is tried next.
+DEBIAN_GCC10_URLS=(
+    "https://deb.debian.org/debian/pool/main/g/gcc-10"
+    "https://snapshot.debian.org/archive/debian/20210111T024320Z/pool/main/g/gcc-10"
+)
 DEBIAN_LIBSTDCXX_DEB="libstdc++6_10.2.1-6_i386.deb"
 DEBIAN_LIBSTDCXX_SHA256="ef9b1f03163ad32c8f940b9a9e417773ff3d2f08ad2044d9c28fed5b81de3b7e"
 DEBIAN_LIBGCC_DEB="libgcc-s1_10.2.1-6_i386.deb"
@@ -488,14 +537,24 @@ fetch_debian_i386() {
         "$DEBIAN_LIBSTDCXX_DEB:$DEBIAN_LIBSTDCXX_SHA256:libstdc++.so.6" \
         "$DEBIAN_LIBGCC_DEB:$DEBIAN_LIBGCC_SHA256:libgcc_s.so.1"; do
         deb="${spec%%:*}"; spec="${spec#*:}"; sha="${spec%%:*}"; lib="${spec#*:}"
-        url="$DEBIAN_GCC10_URL/$deb"
         deb_path="$(cd "$DEPS/debian-i386" && pwd)/$deb"
-        if [ ! -f "$deb_path" ]; then
-            curl -fsSL --retry 3 -o "$deb_path.part" "$url" && mv "$deb_path.part" "$deb_path" \
-                || { rm -f "$deb_path.part"; die "could not download $url"; }
+        if [ -f "$deb_path" ]; then
+            got=$(shasum -a 256 "$deb_path" | cut -d' ' -f1)
+            [ "$got" = "$sha" ] || die "$deb_path: SHA-256 $got, expected $sha (delete it and re-run)"
+        else
+            for url in "${DEBIAN_GCC10_URLS[@]}"; do
+                url="$url/$deb"
+                if curl -fsSL --retry 3 -o "$deb_path.part" "$url"; then
+                    got=$(shasum -a 256 "$deb_path.part" | cut -d' ' -f1)
+                    [ "$got" = "$sha" ] && { mv "$deb_path.part" "$deb_path"; break; }
+                    warn "$url: SHA-256 $got, expected $sha"
+                else
+                    warn "could not download $url"
+                fi
+                rm -f "$deb_path.part"
+            done
+            [ -f "$deb_path" ] || die "could not download $deb (tried ${DEBIAN_GCC10_URLS[*]})"
         fi
-        got=$(shasum -a 256 "$deb_path" | cut -d' ' -f1)
-        [ "$got" = "$sha" ] || die "$deb_path: SHA-256 $got, expected $sha (delete it and re-run)"
         t=$(mktemp -d)
         (cd "$t" && ar x "$deb_path" && tar -xf data.tar.*)
         found=$(find "$t" -name "$lib" \( -type f -o -type l \) | head -1)
