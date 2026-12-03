@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +43,8 @@ class SetupScriptTests(unittest.TestCase):
                               (['--game=quake'], 'unknown game quake'),
                               (['--game', 'all', '/a'], 'paths are for one game'),
                               (['--game', 'hl2', '--puzzle-maker'], '--puzzle-maker is for Portal 2'),
+                              (['--game', 'mel', '--puzzle-maker'], '--puzzle-maker is for Portal 2'),
+                              (['--game', 'mel', '--ios'], '--ios is not yet supported for Portal Stories: Mel'),
                               (['/a', '/b', '/c'], 'too many arguments')):
             result = run_setup(*args)
             self.assertEqual(result.returncode, 2, args)
@@ -94,6 +97,19 @@ class GameDetectionTests(unittest.TestCase):
         if depot:
             linux = self.steam / 'steamapps/content/app_220/depot_224'
             self.touch(linux / 'hl2_linux', linux / 'bin/engine.so', linux / 'hl2_complete/bin/server.so')
+        return game
+
+    def install_mel(self, depot=True, data_depot_only=False):
+        if data_depot_only:   # download_depot 317400 317401: portal_stories/ only
+            game = self.steam / 'steamapps/content/app_317400/depot_317401'
+            self.touch(game / 'portal_stories/gameinfo.txt', game / 'portal_stories/bin/server.so')
+        else:                 # Steam install: also portal2/, portal2_dlc2/ and platform/
+            game = self.steam / 'steamapps/common/Portal Stories Mel'
+            self.touch(game / 'portal_stories/gameinfo.txt', game / 'portal_stories/bin/server.so',
+                       game / 'platform/x', game / 'portal2/x', game / 'portal2_dlc2/x')
+        if depot:
+            linux = self.steam / 'steamapps/content/app_317400/depot_317404'
+            self.touch(linux / 'portal2_linux', linux / 'bin/engine.so', linux / 'bin/shaderapivk.so')
         return game
 
     def detect(self, *args, config=None):
@@ -151,10 +167,125 @@ class GameDetectionTests(unittest.TestCase):
         self.install_portal2()
         self.install_hl2()
         self.install_portal1()
-        self.assert_builds(self.detect(), 'portal2 hl2 portal1')
-        self.assert_builds(self.detect('--game', 'all'), 'portal2 hl2 portal1')
+        self.install_mel()
+        self.assert_builds(self.detect(), 'portal2 hl2 portal1 mel')
+        self.assert_builds(self.detect('--game', 'all'), 'portal2 hl2 portal1 mel')
         self.assert_builds(self.detect('--game', 'hl2'), 'hl2')
         self.assert_builds(self.detect('--game', 'portal1'), 'portal1')
+        self.assert_builds(self.detect('--game', 'mel'), 'mel')
+
+    def test_mel_alone_is_built(self):
+        self.install_mel()
+        self.assert_builds(self.detect(), 'mel')
+        game = self.steam / 'steamapps/common/Portal Stories Mel'
+        linux = self.steam / 'steamapps/content/app_317400/depot_317404'
+        self.assert_builds(self.detect(str(game), str(linux)), 'mel')
+
+    def test_mel_data_depot_takes_the_shared_folders_from_portal2(self):
+        portal2 = self.install_portal2(depot=False)
+        self.install_mel(data_depot_only=True)
+        result = self.detect('--game', 'mel')
+        self.assert_builds(result, 'mel')
+        self.assertIn(f'portal2 portal2_dlc2 platform from Portal 2: {portal2}', result.stdout)
+
+    def test_mel_data_depot_without_portal2_says_what_to_install(self):
+        self.install_mel(data_depot_only=True)
+        result = self.detect('--game', 'mel')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('has no portal2 portal2_dlc2 platform folder', result.stderr)
+        self.assertIn('install Portal 2 with Steam', result.stderr)
+
+    def mel_functions(self, call, *args):
+        """Runs `call` with setup.sh's Mel folder functions, against the fake home."""
+        text = (self.repo / 'setup.sh').read_text()
+        functions = ''.join(
+            re.search(rf'^{name}\(\) {{.*?^}}\n', text, re.M | re.S)[0]
+            for name in ('portal2_data_ready', 'mel_missing_dirs', 'portal2_data_dir', 'compose_mel_root',
+                         'mel_source_dir'))
+        script = ('set -euo pipefail\nMEL_SHARED_DIRS=(portal2 portal2_dlc2 platform)\n'
+                  'die() { echo "error: $*" >&2; exit 1; }\n'
+                  + re.search(r'^MEL_LINKS=.*\n', text, re.M)[0] +
+                  'config_get() { :; }\nfind_depot() { :; }\n' + functions + call + '\n')
+        env = dict(os.environ, HOME=str(self.home), STEAM_SUPPORT=str(self.steam))
+        return subprocess.run(['bash', '-c', script, 'mel', *map(str, args)], capture_output=True, text=True, env=env)
+
+    def test_mel_links_are_remade_from_the_real_folder(self):
+        portal2 = self.install_portal2(depot=False)
+        mel = self.install_mel(depot=False, data_depot_only=True)
+        links = self.home / 'Library/Application Support/Portal Stories Mel Natif/game-links'
+        result = self.mel_functions('compose_mel_root "$1"', mel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
+        for name in ('portal2', 'portal2_dlc2', 'platform'):
+            self.assertEqual(os.readlink(links / name), str(portal2 / name))
+        # A broken Portal 2 link, and a file that is not ours: only links are replaced.
+        (links / 'platform').unlink()
+        (links / 'platform').symlink_to(self.tmp / 'gone')
+        (links / 'note.txt').write_text('kept')
+        result = self.mel_functions('compose_mel_root "$1"', mel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(links / 'platform'), str(portal2 / 'platform'))
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
+        self.assertEqual((links / 'note.txt').read_text(), 'kept')
+        self.assertTrue((mel / 'portal_stories/gameinfo.txt').exists())
+        # Portal 2 gone: an error, and the existing links are left alone.
+        shutil.rmtree(portal2)
+        self.assertEqual(self.mel_functions('compose_mel_root "$1"', mel).returncode, 1)
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
+
+    def test_a_folder_of_links_in_the_config_leads_back_to_mel(self):
+        # An earlier version of setup.sh recorded deps/mel-game-root as game_root.
+        self.install_portal2(depot=False)
+        mel = self.install_mel(data_depot_only=True)
+        old = self.repo / 'deps/mel-game-root'
+        old.mkdir(parents=True)
+        (old / 'portal_stories').symlink_to(mel / 'portal_stories')
+        (old / 'platform').symlink_to(self.tmp / 'gone')
+        self.assertEqual(self.mel_functions('mel_source_dir "$1"', old).stdout.strip(), str(mel))
+        self.assertEqual(self.mel_functions('mel_source_dir "$1"', mel).stdout.strip(), str(mel))
+        result = self.detect('--game', 'mel', config={'games': {'mel': {'game_root': str(old)}}})
+        self.assert_builds(result, 'mel')
+        self.assertIn(f'game data:      {mel}\n', result.stdout)
+
+    def test_mel_without_portal2_data_does_not_stop_hl2(self):
+        self.install_hl2()
+        self.install_mel(data_depot_only=True)
+        result = self.detect()
+        self.assert_builds(result, 'hl2')
+        self.assertIn('Portal Stories: Mel skipped', result.stderr)
+        self.assertIn('Install Portal 2 with Steam', result.stderr)
+
+    def test_debian_libraries_fall_back_to_the_next_mirror(self):
+        # Fake .deb packages served from a local folder: the first URL is missing,
+        # the second (the dated snapshot.debian.org copy in setup.sh) has them.
+        mirror = self.tmp / 'mirror'
+        specs = []
+        for deb, lib in (('libstdc++6_test_i386.deb', 'libstdc++.so.6'), ('libgcc-s1_test_i386.deb', 'libgcc_s.so.1')):
+            work = self.tmp / ('pkg-' + lib)
+            self.touch(work / 'data/usr/lib/i386-linux-gnu' / lib)
+            (work / 'data/usr/lib/i386-linux-gnu' / lib).write_text(lib)
+            subprocess.run(['tar', '-cJf', str(work / 'data.tar.xz'), '-C', str(work / 'data'), '.'], check=True)
+            mirror.mkdir(exist_ok=True)
+            subprocess.run(['ar', 'qS', str(mirror / deb), 'data.tar.xz'], cwd=work, check=True, capture_output=True)
+            sha = subprocess.run(['shasum', '-a', '256', str(mirror / deb)], capture_output=True, text=True,
+                                 check=True).stdout.split()[0]
+            specs.append((deb, sha))
+        text = (self.repo / 'setup.sh').read_text()
+        function = re.search(r'^fetch_debian_i386\(\) {.*?^}\n', text, re.M | re.S)[0]
+        script = ('step() { :; }\nneed() { :; }\nwarn() { echo "warning: $*" >&2; }\n'
+                  'die() { echo "error: $*" >&2; exit 1; }\nconfig_get() { :; }\n'
+                  f'DEBIAN_GCC10_URLS=("file://{self.tmp}/missing" "file://{mirror}")\n'
+                  f'DEBIAN_LIBSTDCXX_DEB={specs[0][0]}\nDEBIAN_LIBSTDCXX_SHA256={specs[0][1]}\n'
+                  f'DEBIAN_LIBGCC_DEB={specs[1][0]}\nDEBIAN_LIBGCC_SHA256={specs[1][1]}\n'
+                  + function + 'fetch_debian_i386\necho "$SYSTEM_LIB_DIR"\n')
+        env = dict(os.environ, DEPS=str(self.tmp / 'deps'), REPO=str(self.repo))
+        result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('could not download file://', result.stderr)
+        lib_dir = Path(result.stdout.strip())
+        self.assertEqual((lib_dir / 'libstdc++.so.6').read_text(), 'libstdc++.so.6')
+        self.assertEqual((lib_dir / 'libgcc_s.so.1').read_text(), 'libgcc_s.so.1')
+        self.assertIn('snapshot.debian.org/archive/debian/', text)
 
     def test_portal1_alone_is_built(self):
         self.install_portal1()
@@ -360,6 +491,17 @@ class SetupConfigTests(unittest.TestCase):
         config = self.write_config(None, '', *both)
         self.assertNotIn('ios_bundle_id', config)
         self.assertNotIn('ios_bundle_id', config['games']['hl2'])
+
+
+    def test_mel_keeps_its_real_folder_beside_its_links(self):
+        mel = ('mel', '/mel', '/mell', '/mel.dylib')
+        with mock.patch.dict(os.environ, {'P2_SETUP_MEL_LINKS': '/links'}):
+            config = self.write_config(None, '', *mel)
+        self.assertEqual((config['games']['mel']['game_root'], config['games']['mel']['game_links']), ('/mel', '/links'))
+        # Complete Mel folder later on: no links any more.
+        with mock.patch.dict(os.environ, {'P2_SETUP_MEL_LINKS': ''}):
+            config = self.write_config(config, '', *mel)
+        self.assertNotIn('game_links', config['games']['mel'])
 
 
 class SetupDeviceTests(unittest.TestCase):

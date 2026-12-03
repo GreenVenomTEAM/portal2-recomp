@@ -77,6 +77,12 @@ class LocalConfigTests(unittest.TestCase):
         self.assertEqual(localconfig.configured_games({'games': {'hl2': {'game_root': '/hl2'}}}), ['hl2'])
         self.assertEqual(localconfig.configured_games({}), [])
 
+    def test_links_stand_for_the_game_folder_in_the_merged_view(self):
+        config = {'game_root': '/p2', 'games': {'mel': {'game_root': '/mel', 'game_links': '/links'}}}
+        self.assertEqual(localconfig.game_config(config, 'mel')['game_root'], '/links')
+        self.assertEqual(localconfig.game_config(config, 'portal2')['game_root'], '/p2')
+        self.assertEqual(config['games']['mel']['game_root'], '/mel')
+
     def test_portal2_section_overrides_top_level(self):
         config = {'game_root': '/old', 'games': {'portal2': {'game_root': '/new'}}}
         self.assertEqual(localconfig.game_config(config, 'portal2')['game_root'], '/new')

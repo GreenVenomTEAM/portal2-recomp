@@ -35,7 +35,7 @@ HOMEBREW = Path('/opt/homebrew')
 
 
 # Keys that belong to one game; any other key is shared by every game.
-GAME_KEYS = ('game_root', 'linux_root', 'steam_appid', 'depot_id', 'manifest', 'steam_api_dylib', 'user_dir',
+GAME_KEYS = ('game_root', 'game_links', 'linux_root', 'steam_appid', 'depot_id', 'manifest', 'steam_api_dylib', 'user_dir',
              'ios_bundle_id')
 
 
@@ -64,7 +64,10 @@ def game_config(config, name=None):
     """Merged view of `config` for one game (games.selected() when None): the
     shared keys, that game's keys, and "game": its name, so games.profile()
     and support_dir() apply to it. Portal 2's keys are the top-level ones
-    (a games.portal2 section, if any, overrides them)."""
+    (a games.portal2 section, if any, overrides them). game_links, a folder of
+    links that setup.sh makes when a game's folder lacks data found elsewhere
+    (Portal Stories: Mel), stands for game_root in this view; the file itself
+    keeps the real folder."""
     config = migrate(config)
     name = games.selected(name, config)
     sections = config.get('games') or {}
@@ -73,6 +76,8 @@ def game_config(config, name=None):
     section = sections.get(name)
     if isinstance(section, dict):
         merged.update(section)
+    if merged.get('game_links'):
+        merged['game_root'] = merged['game_links']
     merged['game'] = name
     return merged
 

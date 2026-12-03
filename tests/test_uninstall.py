@@ -210,6 +210,27 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue(depot.is_dir())
         self.assertFalse(self.app.exists())
 
+    def test_mel_links_do_not_keep_the_installer_folder(self):
+        # Mel built by the installer from its data depot: the config has the real folder,
+        # the links are with the app's data, so the build folder can still go.
+        build = self.home / 'Library/Application Support/Portal 2 Natif Build'
+        (build / 'config').mkdir(parents=True)
+        mel = self.home / 'depot_317401'
+        (mel / 'portal_stories').mkdir(parents=True)
+        links = self.home / 'Library/Application Support/Portal Stories Mel Natif/game-links'
+        links.mkdir(parents=True)
+        (links / 'portal_stories').symlink_to(mel / 'portal_stories')
+        (links / 'portal2').symlink_to(self.game)
+        config = {'games': {'mel': {'game_root': str(mel), 'game_links': str(links), 'linux_root': str(self.home / 'd')}}}
+        (build / 'config/local.json').write_text(json.dumps(config))
+        self.config.write_text(json.dumps(config))
+        out = self.run_script('y\n' * 6)
+        self.assertNotIn('Not offering to trash', out)
+        self.assertFalse(build.exists())
+        self.assertFalse(links.exists())
+        self.assertTrue((mel / 'portal_stories').is_dir())
+        self.assertTrue(self.game.is_dir())
+
     def test_installer_folder_holding_its_own_configs_data_is_never_offered(self):
         # Run from a dev checkout: the installer's own config puts HL2's saves in its build folder.
         build = self.home / 'Library/Application Support/Portal 2 Natif Build'
