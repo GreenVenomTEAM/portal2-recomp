@@ -398,6 +398,90 @@ static int fullscreen_height(int display, int height) {
 static int fullscreen_height(int display, int height) { (void)display; return height; }
 #endif
 
+// --- Synthetic focus clicks --------------------------------------------------
+// Window switchers and window managers (AltTab, yabai, Amethyst...) focus a
+// window by posting it a mouse-down (SLPSPostEventRecordTo) with a clickCount
+// of 0, which no real press has. AppKit needs it to make the window key, but
+// SDL3 would take it as a click (a shot in game) or wait for a mouse-up that
+// never comes (no cursor lock in relative mode), so it goes to NSApplication's
+// -sendEvent:, past SDL's. Mouse-ups are left alone: a real right-button one
+// can have a clickCount of 0.
+static int mouse_down(unsigned long type) { return type == 1 || type == 3 || type == 25; }   // NSEventType*MouseDown
+int rt_sdl_synthetic_focus_click(unsigned long type, long clicks) { return mouse_down(type) && clicks == 0; }
+
+// Buttons (SDL_BUTTON mask) SDL saw pressed while a synthetic click went
+// through AppKit: their next press and release, which SDL derives later from
+// the real button state, are hidden from the game, and so is the press in
+// SDL_GetMouseState until then. Event watches get the press during that call,
+// before the mask is known, so any press pushed then is synthetic.
+static uint32_t synthetic_down, synthetic_held;
+static int synthetic_dispatch;
+void rt_sdl_note_synthetic_click(uint32_t pressed) { synthetic_down |= pressed; synthetic_held |= pressed; }
+uint32_t rt_sdl_synthetic_buttons(void) { return synthetic_held; }
+int rt_sdl_from_synthetic_click(const SDL_Event *e) {
+    uint32_t mask = e->button.button >= 1 && e->button.button <= 32 ? SDL_BUTTON(e->button.button) : 0;
+    if (e->type == SDL_MOUSEBUTTONDOWN) return synthetic_dispatch || (synthetic_down & mask) != 0;
+    if (e->type == SDL_MOUSEBUTTONUP) return (synthetic_held & mask) != 0;
+    return 0;
+}
+// Called once an event rt_sdl_from_synthetic_click matched is off the queue.
+void rt_sdl_synthetic_click_consumed(const SDL_Event *e) {
+    uint32_t mask = e->button.button >= 1 && e->button.button <= 32 ? SDL_BUTTON(e->button.button) : 0;
+    if (e->type == SDL_MOUSEBUTTONDOWN) synthetic_down &= ~mask;
+    else if (e->type == SDL_MOUSEBUTTONUP) synthetic_down &= ~mask, synthetic_held &= ~mask;
+}
+
+#if !TARGET_OS_IPHONE
+#include <objc/runtime.h>
+static IMP send_event_original, send_event_appkit;
+static SEL type_selector, click_count_selector;
+static void send_event_filtered(id app, SEL selector, id event) {
+    unsigned long type = ((unsigned long (*)(id, SEL))objc_msgSend)(event, type_selector);
+    // clickCount raises on non-button events.
+    if (mouse_down(type) &&
+        rt_sdl_synthetic_focus_click(type, ((long (*)(id, SEL))objc_msgSend)(event, click_count_selector))) {
+        uint32_t before = SDL_GetMouseState(NULL, NULL);
+        synthetic_dispatch = 1;
+        ((void (*)(id, SEL, id))send_event_appkit)(app, selector, event);
+        synthetic_dispatch = 0;
+        uint32_t pressed = SDL_GetMouseState(NULL, NULL) & ~before;
+        rt_sdl_note_synthetic_click(pressed);
+        if (rt_input_logging())
+            fprintf(stderr, "[input] %u synthetic focus click kept from SDL (event type %lu, buttons hidden %#x)\n",
+                    SDL_GetTicks(), type, pressed);
+        return;
+    }
+    ((void (*)(id, SEL, id))send_event_original)(app, selector, event);
+}
+// Wraps -sendEvent: of app_class, once; 1 if done. Only when the class
+// overrides its superclass's method: a plain NSApplication (NSApp created
+// before SDL) leaves nothing to route around, and with no superclass method
+// the clicks would never reach AppKit.
+int rt_sdl_filter_synthetic_clicks(void *app_class) {
+    SEL selector = sel_registerName("sendEvent:");
+    Method method = app_class ? class_getInstanceMethod((Class)app_class, selector) : NULL;
+    Method appkit = method ? class_getInstanceMethod(class_getSuperclass((Class)app_class), selector) : NULL;
+    if (!appkit || method_getImplementation(appkit) == method_getImplementation(method) || send_event_original) return 0;
+    type_selector = sel_registerName("type");
+    click_count_selector = sel_registerName("clickCount");
+    send_event_original = method_getImplementation(method);
+    send_event_appkit = method_getImplementation(appkit);
+    class_replaceMethod((Class)app_class, selector, (IMP)send_event_filtered, method_getTypeEncoding(method));
+    return 1;
+}
+// After the video SDL_Init, once NSApp exists (cocoa driver only).
+static void filter_synthetic_clicks(void) {
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || strcmp(driver, "cocoa")) return;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    // -class, not object_getClass: SDL3Application itself, not a KVO subclass
+    // (NSKVONotifying_…) that macOS can remove.
+    Class app_class = app ? ((Class (*)(id, SEL))objc_msgSend)(app, sel_registerName("class")) : Nil;
+    if (app_class && rt_sdl_filter_synthetic_clicks(app_class))
+        fprintf(stderr, "[sdl] synthetic focus clicks ignored (%s sendEvent:)\n", class_getName(app_class));
+}
+#endif
+
 // Échelle d'une fenêtre de w×h pixels : 1 si elle tient dans la zone utile de
 // l'écran (barre de titre comprise), l'échelle de l'écran sinon.
 enum { TITLE_BAR_POINTS = 28 };
@@ -676,6 +760,9 @@ static int sdl_video(CPU *c, const char *name) {
         if (flags & SDL_INIT_VIDEO) setenv("SDL_WINDOW_ACTIVATE_WHEN_RAISED", "0", 0);
 #endif
         r = (uint32_t)(!strcmp(n, "Init") ? SDL_Init(flags) : SDL_InitSubSystem(flags));
+#if !TARGET_OS_IPHONE
+        if ((flags & SDL_INIT_VIDEO) && r == 0) filter_synthetic_clicks();
+#endif
     } else if (!strcmp(n, "QuitSubSystem")) SDL_QuitSubSystem(rt_arg32(c, 0));
     else if (!strcmp(n, "WasInit")) r = SDL_WasInit(rt_arg32(c, 0));
     else if (!strcmp(n, "SetHint")) r = (uint32_t)SDL_SetHint(rt_guest_cstr_or_null(c, rt_arg32(c, 0)), rt_guest_cstr_or_null(c, rt_arg32(c, 1)));

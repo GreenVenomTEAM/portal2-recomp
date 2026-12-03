@@ -283,6 +283,51 @@ RT_CHECK(sdl_input_fake_focus_hides_focus_loss) {
     assert(!rt_sdl_fake_focus_hides(0, &lost) && !rt_sdl_fake_focus_hides(-1, &lost));
 }
 
+// Pushes a host mouse button event from a shim, so guest event watches run as
+// they do for the press SDL's view pushes during a shim.
+static int fake_button_push(CPU *c, const char *name) {
+    if (strcmp(name, "test_sdl_push_button")) return 0;
+    SDL_Event host = {0};
+    host.button.type = R32(c->esp + 4); host.button.button = (uint8_t)R32(c->esp + 8);
+    host.button.state = host.type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+    c->eax = (uint32_t)SDL_PushEvent(&host);
+    return 1;
+}
+RT_SHIM_PROVIDER(fake_button_push)
+
+// A button from a synthetic focus click (sdl_video.c) reaches the game through
+// neither event watches, SDL_PollEvent nor SDL_GetMouseState; a real click does.
+uint32_t rt_sdl_game_mouse_buttons(uint32_t buttons);
+static unsigned poll_buttons(CPU *c, uint32_t type) {   // `type` events while draining the queue
+    uint32_t a[] = {EVENT}, n = 0;
+    for (int i = 0; i < 8 && call(c, "SDL_PollEvent", a, 1); ++i) n += R32(EVENT) == type;
+    return n;
+}
+RT_CHECK(sdl_input_hides_synthetic_focus_click_buttons) {
+    assert(!SDL_InitSubSystem(SDL_INIT_EVENTS));
+    CPU cpu, *c = &cpu; rt_cpu_reset(c);
+    flush();
+    uint32_t watch[] = {rt_dynamic_import("test_sdl_watch"), 0x2000beef};
+    call(c, "SDL_AddEventWatch", watch, 2);
+    uint32_t down[] = {SDL_MOUSEBUTTONDOWN, SDL_BUTTON_LEFT}, up[] = {SDL_MOUSEBUTTONUP, SDL_BUTTON_LEFT};
+
+    rt_sdl_note_synthetic_click(SDL_BUTTON_LMASK);
+    assert(rt_sdl_game_mouse_buttons(SDL_BUTTON_LMASK | SDL_BUTTON_RMASK) == SDL_BUTTON_RMASK);
+    seen_calls = 0;
+    assert(call(c, "test_sdl_push_button", down, 2) == 1);
+    assert(poll_buttons(c, SDL_MOUSEBUTTONDOWN) == 0);
+    assert(call(c, "test_sdl_push_button", up, 2) == 1);
+    assert(poll_buttons(c, SDL_MOUSEBUTTONUP) == 0);
+    assert(seen_calls == 0);
+    assert(rt_sdl_synthetic_buttons() == 0 && rt_sdl_game_mouse_buttons(SDL_BUTTON_LMASK) == SDL_BUTTON_LMASK);
+
+    assert(call(c, "test_sdl_push_button", down, 2) == 1);
+    assert(seen_calls == 1 && poll_buttons(c, SDL_MOUSEBUTTONDOWN) == 1);
+    assert(call(c, "test_sdl_push_button", up, 2) == 1);
+    assert(seen_calls == 2 && poll_buttons(c, SDL_MOUSEBUTTONUP) == 1);
+    call(c, "SDL_DelEventWatch", watch, 2);
+}
+
 // Retina : positions dans la fenêtre et tailles de fenêtre en pixels (×2),
 // déplacements relatifs inchangés (même sensibilité de visée).
 RT_CHECK(sdl_input_retina_scales_absolute_coordinates) {
