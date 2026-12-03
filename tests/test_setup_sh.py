@@ -247,6 +247,20 @@ class GameDetectionTests(unittest.TestCase):
         self.assert_builds(result, 'mel')
         self.assertIn(f'game data:      {mel}\n', result.stdout)
 
+    def test_mel_outside_steam_is_found_after_its_links_are_gone(self):
+        # config_get gives game_links for game_root: once the links folder is gone,
+        # the real folder that config/local.json keeps must still be found.
+        self.install_portal2(depot=False)
+        mel = self.tmp / 'elsewhere/Portal Stories Mel'
+        self.touch(mel / 'portal_stories/gameinfo.txt', mel / 'portal_stories/bin/server.so',
+                   mel / 'platform/x', mel / 'portal2/x', mel / 'portal2_dlc2/x')
+        linux = self.steam / 'steamapps/content/app_317400/depot_317404'
+        self.touch(linux / 'portal2_linux', linux / 'bin/engine.so', linux / 'bin/shaderapivk.so')
+        links = self.home / 'Library/Application Support/Portal Stories Mel Natif/game-links'
+        result = self.detect('--game', 'mel', config={'games': {'mel': {'game_root': str(mel), 'game_links': str(links)}}})
+        self.assert_builds(result, 'mel')
+        self.assertIn(f'game data:      {mel}\n', result.stdout)
+
     def test_mel_without_portal2_data_does_not_stop_hl2(self):
         self.install_hl2()
         self.install_mel(data_depot_only=True)

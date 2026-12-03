@@ -231,6 +231,37 @@ class UninstallTests(unittest.TestCase):
         self.assertTrue((mel / 'portal_stories').is_dir())
         self.assertTrue(self.game.is_dir())
 
+    def mel_with_links(self):
+        app = self.home / 'Applications/Portal Stories Mel Natif.app'
+        (app / 'Contents/MacOS').mkdir(parents=True)
+        mel = self.home / 'depot_317401'
+        (mel / 'portal_stories').mkdir(parents=True)
+        support = self.home / 'Library/Application Support/Portal Stories Mel Natif'
+        links = support / 'game-links'
+        links.mkdir(parents=True)
+        (links / 'portal_stories').symlink_to(mel / 'portal_stories')
+        (support / 'userdata').mkdir()
+        config = json.loads(self.config.read_text())
+        config['games'] = {'mel': {'game_root': str(mel), 'game_links': str(links), 'linux_root': str(self.home / 'd')}}
+        self.config.write_text(json.dumps(config))
+        return app, support, links
+
+    def test_mel_saves_go_but_its_links_stay_with_the_app(self):
+        # Portal 2: keep all; Mel: keep the app, trash the saves. The app reads its
+        # game data through game-links, so they are not saves.
+        app, support, links = self.mel_with_links()
+        self.run_script('n\nn\nn\ny\n')
+        self.assertTrue(app.exists())
+        self.assertFalse((support / 'userdata').exists())
+        self.assertTrue((links / 'portal_stories').is_symlink())
+
+    def test_mel_links_go_with_the_app(self):
+        app, support, links = self.mel_with_links()
+        self.run_script('n\nn\ny\nn\n')
+        self.assertFalse(app.exists())
+        self.assertFalse(links.exists())
+        self.assertTrue((support / 'userdata').exists())
+
     def test_installer_folder_holding_its_own_configs_data_is_never_offered(self):
         # Run from a dev checkout: the installer's own config puts HL2's saves in its build folder.
         build = self.home / 'Library/Application Support/Portal 2 Natif Build'
