@@ -3,12 +3,13 @@
 # are missing (or Rust is, for the Metal renderer). Maintainers run this; users
 # never need it. The result is a relocatable prefix:
 #   include/  SDL2 (sdl2-compat), SDL3, freetype2, fontconfig headers
-#   lib/      libSDL2, libSDL3, libpng16, libfreetype, libfontconfig, and
+#   lib/      libSDL2, libSDL3, libpng16, libfreetype, libfontconfig,
 #             upstream mtld3d's libd3d9 (macOS 26 and newer, like upstream)
+#             and the fork's libd3d9metal (macOS 13, for older systems)
 #             (install names @rpath/<name>, ad hoc signed)
 #   etc/fonts Fontconfig configuration (the app points FONTCONFIG_PATH at it)
 #   licenses/ one file per library
-#   manifest.json  versions, mtld3d commit, minimum macOS
+#   manifest.json  versions, mtld3d commits (upstream, fork), minimum macOS
 # packed as p2-host-deps-<version>-macos-arm64.tar.xz with its SHA-256.
 #
 # usage: tools/build_host_deps.sh [work dir]     (default ../work/host-deps)
@@ -19,7 +20,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-$REPO/../work/host-deps}"
 # Bump when anything below changes, then update HOST_DEPS_* in setup.sh.
-BUNDLE_VERSION=2   # 2: upstream mtld3d's libd3d9 instead of the fork's libd3d9metal
+BUNDLE_VERSION=2   # 2: upstream mtld3d's libd3d9 beside the fork's libd3d9metal
 MIN_MACOS=13.0
 # Same sources and checksums as Homebrew's formulae (the versions tested on Mac).
 SDL3_URL=https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz
@@ -32,13 +33,17 @@ FT_URL=https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freet
 FT_SHA=93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
 FC_URL=https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.18.3/fontconfig-2.18.3.tar.gz
 FC_SHA=9ae01e1d53acdef56010c5451cd34aa41d325b2faccd8606448d8fa01b2496b3
-# The upstream mtld3d commit is setup.sh's, so a prebuilt and a local build
-# match; its minimum macOS is upstream's deployment target.
+# The mtld3d commits are setup.sh's, so a prebuilt and a local build match:
+# upstream's (minimum macOS: upstream's deployment target) and the fork's
+# (macOS older than that).
 MTLD3D_URL=$(sed -n 's/^MTLD3D_URL="\(.*\)"$/\1/p' "$REPO/setup.sh")
 MTLD3D_REV=$(sed -n 's/^MTLD3D_REV="\([0-9a-f]*\)".*/\1/p' "$REPO/setup.sh")
 MTLD3D_MIN_MACOS=$(sed -n 's/^MTLD3D_MIN_MACOS=\([0-9]*\).*/\1/p' "$REPO/setup.sh").0
+MTLD3D_FORK_URL=$(sed -n 's/^MTLD3D_FORK_URL="\(.*\)"$/\1/p' "$REPO/setup.sh")
+MTLD3D_FORK_REV=$(sed -n 's/^MTLD3D_FORK_REV="\([0-9a-f]*\)".*/\1/p' "$REPO/setup.sh")
 [ -n "$MTLD3D_URL" ] && [ -n "$MTLD3D_REV" ] && [ "$MTLD3D_MIN_MACOS" != .0 ] \
-    || { echo "MTLD3D_URL/MTLD3D_REV/MTLD3D_MIN_MACOS not found in setup.sh" >&2; exit 1; }
+    && [ -n "$MTLD3D_FORK_URL" ] && [ -n "$MTLD3D_FORK_REV" ] \
+    || { echo "MTLD3D_URL/MTLD3D_REV/MTLD3D_MIN_MACOS/MTLD3D_FORK_URL/MTLD3D_FORK_REV not found in setup.sh" >&2; exit 1; }
 
 for t in cmake ninja pkg-config cargo gperf; do
     command -v $t >/dev/null || { echo "$t not found" >&2; exit 1; }
@@ -122,12 +127,15 @@ sed -i '' -e "s|<include ignore_missing=\"yes\">$FC_PREFIX/etc/fonts/conf.d</inc
     -e "\|<cachedir>$FC_PREFIX/|d" "$PREFIX/etc/fonts/fonts.conf"
 ! grep -n "$FC_PREFIX" "$PREFIX/etc/fonts/fonts.conf" || { echo "fonts.conf still names $FC_PREFIX" >&2; exit 1; }
 
+fetch_git() {  # dir url rev
+    if [ "$(git -C "$1" rev-parse HEAD 2>/dev/null)" != "$3" ]; then
+        rm -rf "$1" && git init -q "$1" && git -C "$1" fetch -q --depth 1 "$2" "$3" \
+            && git -C "$1" checkout -q FETCH_HEAD
+    fi
+}
 echo "== libd3d9 (upstream mtld3d ${MTLD3D_REV:0:10})"
 M="$WORK/src/mtld3d"
-if [ "$(git -C "$M" rev-parse HEAD 2>/dev/null)" != "$MTLD3D_REV" ]; then
-    rm -rf "$M" && git init -q "$M" && git -C "$M" fetch -q --depth 1 "$MTLD3D_URL" "$MTLD3D_REV" \
-        && git -C "$M" checkout -q FETCH_HEAD
-fi
+fetch_git "$M" "$MTLD3D_URL" "$MTLD3D_REV"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 # Runs a cargo command with no build-machine path left in what it builds (Rust
 # panic locations, C and C++ file names): src target [C flags] -- command...
@@ -157,6 +165,16 @@ D3D9_TARGET="$WORK/build/mtld3d"
     cargo rustc -q --profile production -p d3d9 --target aarch64-apple-darwin \
     -- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib)
 cp "$D3D9_TARGET/aarch64-apple-darwin/production/libd3d9.dylib" "$PREFIX/lib/"
+
+# The fork's libd3d9metal, as setup.sh builds it before macOS 26 (and as
+# bundle 1 held it), at MIN_MACOS: Metal for those systems without Rust.
+echo "== libd3d9metal (mtld3d fork ${MTLD3D_FORK_REV:0:10})"
+MF="$WORK/src/mtld3d-fork"
+fetch_git "$MF" "$MTLD3D_FORK_URL" "$MTLD3D_FORK_REV"
+D3D9METAL_TARGET="$WORK/build/mtld3d-fork"
+(cd "$MF/native" && without_build_paths "$MF" "$D3D9METAL_TARGET" -- \
+    env CARGO_TARGET_DIR="$D3D9METAL_TARGET" cargo build -q --profile production)
+cp "$D3D9METAL_TARGET/production/libd3d9metal.dylib" "$PREFIX/lib/"
 
 # --- Relocation: @rpath install names, no absolute path left --------------
 cd "$PREFIX/lib"
@@ -204,10 +222,13 @@ cp "$WORK/src/freetype/LICENSE.TXT" licenses/freetype.txt
 cp "$WORK/src/freetype/docs/FTL.TXT" licenses/freetype-FTL.txt
 cp "$WORK/src/fontconfig/COPYING" licenses/fontconfig.txt
 cp "$M/LICENSE"* licenses/mtld3d.txt
-python3 - "$PREFIX/manifest.json" "$BUNDLE_VERSION" "$MIN_MACOS" "$MTLD3D_REV" "$MTLD3D_MIN_MACOS" <<'EOF'
+cp "$MF/LICENSE"* licenses/mtld3d-fork.txt
+python3 - "$PREFIX/manifest.json" "$BUNDLE_VERSION" "$MIN_MACOS" "$MTLD3D_REV" "$MTLD3D_MIN_MACOS" "$MTLD3D_FORK_REV" <<'EOF'
 import json, sys
-path, version, minos, rev, d3d9_minos = sys.argv[1:]
+path, version, minos, rev, d3d9_minos, fork_rev = sys.argv[1:]
+# mtld3d_rev: upstream's libd3d9 (in bundle 1, the fork's libd3d9metal, alone).
 json.dump({'bundle': int(version), 'arch': 'arm64', 'min_macos': minos, 'mtld3d_rev': rev, 'd3d9_min_macos': d3d9_minos,
+           'mtld3d_fork_rev': fork_rev,
            'sdl3': '3.4.20', 'sdl2_compat': '2.32.74', 'libpng': '1.6.59', 'freetype': '2.15.0', 'fontconfig': '2.18.3'},
           open(path, 'w'), indent=2)
 EOF
