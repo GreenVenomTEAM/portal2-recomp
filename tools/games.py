@@ -35,7 +35,7 @@ GAMES = {
         log_name='Portal2Natif.log',
         bundle_id='fr.kanapitsas.portal2-native',
         icon='portal2/resource/game.icns',
-        renderer=None,   # Metal when libd3d9metal is there
+        renderer=None,   # Metal when the Metal library (libd3d9 or libd3d9metal) is there
         # Build tree (prep, gen, obj, launch.log), executable and its name in
         # the app, iPhone builds: the paths of the single-game checkouts.
         build_dir='build/game',
@@ -79,7 +79,7 @@ GAMES = {
         log_name='HalfLife2Natif.log',
         bundle_id='fr.kanapitsas.hl2-native',
         icon='hl2/resource/game.icns',
-        renderer=None,   # Metal when libd3d9metal is there, as for Portal 2 (docs/hl2.md)
+        renderer=None,   # Metal when the Metal library (libd3d9 or libd3d9metal) is there, as for Portal 2 (docs/hl2.md)
         build_dir='build/hl2',
         binary='build/hl2/hl2-native',
         executable='hl2-native',
@@ -113,7 +113,7 @@ GAMES = {
         log_name='PortalNatif.log',
         bundle_id='fr.kanapitsas.portal-native',
         icon='portal/resource/game.icns',
-        renderer=None,   # Metal when libd3d9metal is there, as for Portal 2
+        renderer=None,   # Metal when the Metal library (libd3d9 or libd3d9metal) is there, as for Portal 2
         build_dir='build/portal1',
         binary='build/portal1/portal1-native',
         executable='portal1-native',

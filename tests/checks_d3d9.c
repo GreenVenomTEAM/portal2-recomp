@@ -14,6 +14,7 @@ void rt_d3d9_draw_overlay(void *dev);
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -942,9 +943,10 @@ RT_CHECK(d3d9_memory_caps_precede_user_config) {
 }
 
 // ---------------------------------------------------------------- vraie bibliothèque
-// Avec P2_D3D9METAL=/chemin/libd3d9metal.dylib (sinon ignoré) : le parcours
-// du jeu par les thunks invités, contre la vraie implémentation, sans
-// fenêtre (CAMetalLayer hors écran) et verrou invité tenu comme par un thread
+// Avec P2_D3D9METAL=/chemin/libd3d9metal.dylib ou libd3d9.dylib (amont ;
+// sinon ignoré) : le parcours du jeu par les thunks invités, contre la vraie
+// implémentation, sans fenêtre (CAMetalLayer hors écran pour la branche,
+// NSView hors fenêtre pour l'amont) et verrou invité tenu comme par un thread
 // du jeu. Formats FOURCC que shaderapivk.so connaît : tableau sur stderr.
 #include <dlfcn.h>
 #include <objc/message.h>
@@ -968,6 +970,18 @@ static void *make_offscreen_layer(void) {
     ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), 1.0);
     return layer;
 }
+// ABI amont : HWND = NSView*. Vue sans fenêtre, sur le thread principal (celui des tests).
+static void *native_view;
+static void *native_view_of(void *window) { return window == &native_window ? native_view : NULL; }
+static void *native_window_of(void *view) { return view && view == native_view ? &native_window : NULL; }
+static void *make_offscreen_view(void) {
+    if (!dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW)) return NULL;
+    Class class = objc_getClass("NSView");
+    if (!class) return NULL;
+    typedef struct { double x, y, w, h; } Rect;
+    id view = ((id (*)(Class, SEL))objc_msgSend)(class, sel_registerName("alloc"));
+    return ((id (*)(id, SEL, Rect))objc_msgSend)(view, sel_registerName("initWithFrame:"), (Rect){0, 0, NATIVE_SIZE, NATIVE_SIZE});
+}
 static uint32_t fourcc(const char *code) { return (uint32_t)code[0] | (uint32_t)code[1] << 8 | (uint32_t)code[2] << 16 | (uint32_t)code[3] << 24; }
 static uint32_t guest_copy(const void *data, uint32_t size) {
     uint32_t address = rt_alloc(size);
@@ -988,6 +1002,14 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     setenv("MTLD3D_CONFIG", "shader.asyncCompile=false;shaderCache.enable=false", 1);
     SDL_SetHint(SDL_HINT_VIDEODRIVER, "dummy");
     rt_d3d9_set_library(NULL, NULL);
+    assert(rt_d3d9_available());
+    int upstream = rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM;
+    fprintf(stderr, "d3d9 native: %s ABI\n", upstream ? "upstream" : "fork");
+    if (upstream) {
+        native_view = make_offscreen_view();
+        assert(native_view);
+        rt_d3d9_set_test_view(native_view_of, native_window_of);
+    }
     unsigned proxies_before = rt_d3d9_live_proxies();
     uint32_t hwnd = rt_handle_new(&native_window, RT_SDL_WINDOW);
     rt_guest_enter();   // comme un thread du jeu
@@ -1002,12 +1024,16 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     uint32_t id = rt_alloc(1104), out = rt_alloc(16);
     assert(CALL(d3d, IDirect3D9, GetAdapterIdentifier, 0, 0, id).eax == 0);
     fprintf(stderr, "d3d9 native: adapter \"%s\" vendor %04x device %04x\n", (const char *)GPTR(id + 512), R32(id + 1064), R32(id + 1068));
-    assert(R32(id + 1064) == host->vendor_id);
-    if (host->mode_count) {
+    // Amont : adapter.spoof=nvidia par défaut (P2_D3D9_VENDOR_ID absent).
+    const char *vendor = getenv("P2_D3D9_VENDOR_ID");
+    if (!upstream) assert(R32(id + 1064) == host->vendor_id);
+    else if (!vendor || !*vendor) assert(R32(id + 1064) == 0x10de);
+    if (upstream || host->mode_count) {   // amont : modes de CoreGraphics, pas ceux de SDL
         uint32_t mode = rt_alloc(16);   // D3DDISPLAYMODE : Width, Height, RefreshRate, Format
         assert(CALL(d3d, IDirect3D9, GetAdapterDisplayMode, 0, mode).eax == 0);
-        fprintf(stderr, "d3d9 native: display mode %ux%u@%u (host first mode %ux%u)\n", R32(mode), R32(mode + 4), R32(mode + 8),
-                host->modes[0].width, host->modes[0].height);
+        if (upstream) fprintf(stderr, "d3d9 native: display mode %ux%u@%u\n", R32(mode), R32(mode + 4), R32(mode + 8));
+        else fprintf(stderr, "d3d9 native: display mode %ux%u@%u (host first mode %ux%u)\n", R32(mode), R32(mode + 4),
+                     R32(mode + 8), host->modes[0].width, host->modes[0].height);
     }
 
     // CheckDeviceFormat(adapter, HAL, X8R8G8B8, usage, type, format).
@@ -1126,6 +1152,7 @@ RT_CHECK(d3d9_bridge_against_real_native_library) {
     rt_guest_leave();
     rt_handle_free(hwnd, RT_SDL_WINDOW);
     rt_d3d9_set_test_layer(NULL);
+    rt_d3d9_set_test_view(NULL, NULL);
     rt_d3d9_set_library(NULL, NULL);
     SDL_ResetHint(SDL_HINT_VIDEODRIVER);
     if (saved) setenv("MTLD3D_CONFIG", saved, 1); else unsetenv("MTLD3D_CONFIG");
@@ -1190,8 +1217,16 @@ static CPU create9ex(uint32_t out) {
 }
 RT_CHECK(d3d9_create9ex_bridges_idirect3d9ex) {
     assert(create9ex(0).eax == 0x8876086cu);                         // pas de sortie : D3DERR_INVALIDCALL
+    // Pas de bibliothèque : NOTAVAILABLE (P2_D3D9METAL d'une vraie bibliothèque
+    // amont, qui se recharge sans d3d9metal_init, écarté le temps de l'essai).
+    const char *given = getenv("P2_D3D9METAL");
+    char *saved = given ? strdup(given) : NULL;
+    setenv("P2_D3D9METAL", "/nonexistent/libd3d9.dylib", 1);
+    rt_d3d9_set_library(NULL, NULL);
     W32(SCRATCH, 0xdeadbeef);
-    assert(create9ex(SCRATCH).eax == 0x8876086au && R32(SCRATCH) == 0);   // pas de bibliothèque : NOTAVAILABLE
+    assert(create9ex(SCRATCH).eax == 0x8876086au && R32(SCRATCH) == 0);
+    if (saved) setenv("P2_D3D9METAL", saved, 1); else unsetenv("P2_D3D9METAL");
+    free(saved);
 
     fill(ex_vtbl, 22);
     ex_vtbl[1] = (void *)f_addref; ex_vtbl[2] = (void *)f_release; ex_vtbl[21] = (void *)ex_luid;
@@ -1207,4 +1242,848 @@ RT_CHECK(d3d9_create9ex_bridges_idirect3d9ex) {
     assert(CALL0(proxy, IUnknown, Release).eax == 0);
     rt_d3d9_set_library_ex(NULL);
     drop_test_library();
+}
+
+// ---------------------------------------------------------------- ABI amont (libd3d9 de mtld3d)
+const char *rt_user_root(void);   // paths.c
+// Reconnue à ses exports : Direct3DCreate9 sans d3d9metal_init.
+static const char *const *exported_names;
+static void *exported(void *handle, const char *name) {
+    (void)handle;
+    for (const char *const *p = exported_names; *p; ++p)
+        if (!strcmp(*p, name)) return (void *)p;
+    return NULL;
+}
+static int abi_of(const char *const *names) { exported_names = names; return rt_d3d9_detect_abi((void *)names, exported); }
+RT_CHECK(d3d9_library_abi_from_exports) {
+    static const char *const fork[] = {"d3d9metal_init", "d3d9metal_Direct3DCreate9", "Direct3DCreate9Ex", NULL};
+    static const char *const upstream[] = {"Direct3DCreate9", "Direct3DCreate9Ex", NULL};
+    static const char *const both[] = {"Direct3DCreate9", "d3d9metal_init", "d3d9metal_Direct3DCreate9", NULL};
+    static const char *const neither[] = {"Direct3DCreate9Ex", "d3d9metal_Direct3DCreate9", NULL};
+    assert(abi_of(fork) == RT_D3D9_ABI_FORK);
+    assert(abi_of(upstream) == RT_D3D9_ABI_UPSTREAM);
+    assert(abi_of(both) == RT_D3D9_ABI_FORK);
+    assert(abi_of(neither) == RT_D3D9_ABI_NONE);
+    assert(rt_d3d9_detect_abi(NULL, exported) == RT_D3D9_ABI_NONE);
+}
+
+// Clés posées devant MTLD3D_CONFIG pour l'amont : spoof d'après
+// P2_D3D9_VENDOR_ID, journaux dans le dossier utilisateur, cache coupé dans
+// un paquet .app ; la valeur de l'utilisateur vient après (la dernière gagne).
+RT_CHECK(d3d9_upstream_config_defaults) {
+    char buf[1024], want[1024];
+    const char *user = "/Users/u/Library/Application Support/Portal 2 Natif";
+    assert(rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, user, "/p/build") == 0);
+    snprintf(want, sizeof(want), "%s;adapter.spoof=nvidia;log.dir=%s/d3d9metal-logs", rt_d3d9_memory_defaults, user);
+    assert(!strcmp(buf, want));
+    static const struct { const char *vendor, *spoof; } vendors[] = {
+        {"10de", "nvidia"}, {"10DE", "nvidia"}, {"1002", "amd"}, {"106b", "none"}, {"8086", "none"}, {"", "nvidia"}, {"zz", "nvidia"}};
+    for (size_t i = 0; i < sizeof(vendors) / sizeof(*vendors); ++i) {
+        rt_d3d9_upstream_defaults(buf, sizeof(buf), vendors[i].vendor, user, "/p/build");
+        char key[64]; snprintf(key, sizeof(key), ";adapter.spoof=%s;", vendors[i].spoof);
+        assert(strstr(buf, key));
+    }
+    static const struct { const char *dir; int off; } dirs[] = {
+        {"/Applications/Portal 2 Natif.app/Contents/MacOS", 1}, {"/x/Half-Life 2 Natif.app", 1}, {"/p/build", 0},
+        {"/p/foo.appx/bin", 0}, {"/p/.apps/build", 0}, {NULL, 0}};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+        int flags = rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, user, dirs[i].dir);
+        assert(!!(flags & RT_D3D9_CONFIG_CACHE_OFF) == dirs[i].off);
+        const char *tail = ";shaderCache.enable=false";
+        size_t n = strlen(buf), t = strlen(tail);
+        assert((n > t && !strcmp(buf + n - t, tail)) == dirs[i].off);
+    }
+    rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, "/a;b", "/p/build");   // « ; » couperait la chaîne
+    assert(!strstr(buf, "log.dir"));
+    rt_d3d9_upstream_defaults(buf, sizeof(buf), NULL, NULL, "/p/build");
+    assert(!strstr(buf, "log.dir"));
+    assert(rt_d3d9_upstream_defaults(buf, 64, NULL, user, "/x/A.app") == 0 && !strncmp(buf, rt_d3d9_memory_defaults, 63));
+}
+
+// Fausse bibliothèque amont : chaque appel note si le verrou invité est tenu
+// par le thread appelant. CreateDevice attend en plus un « thread principal »
+// qui prend le verrou invité, comme libd3d9 attend le vrai pour son travail AppKit.
+static unsigned held_depth(void) { unsigned depth = rt_guest_suspend(); rt_guest_resume(depth); return depth; }
+static int up_view;   // NSView* factice
+static void *up_view_of(void *window) { return window == &fake_window ? &up_view : NULL; }
+static void *up_window_of(void *view) { return view == &up_view ? &fake_window : NULL; }
+static void *up_d3d_vtbl[17], *up_device_vtbl[119];
+static Fake up_d3d = {up_d3d_vtbl, 0, 0, NULL, NULL}, up_device = {up_device_vtbl, 0, 0, NULL, NULL};
+static unsigned up_calls, up_locked_calls;
+static atomic_int up_main_ran;
+static pthread_t up_main;
+static int up_main_started;
+static void up_note(void) { ++up_calls; if (held_depth()) ++up_locked_calls; }
+static uint32_t up_addref(Fake *self) { up_note(); return (uint32_t)++self->refs; }
+static uint32_t up_release(Fake *self) { up_note(); assert(self->refs > 0); return (uint32_t)--self->refs; }
+static void *up_main_thread(void *arg) {
+    (void)arg;
+    rt_guest_enter();   // le thread principal du jeu est un thread invité
+    atomic_store(&up_main_ran, 1);
+    rt_guest_leave();
+    return NULL;
+}
+static int32_t up_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+                                void **out) {
+    (void)self; (void)adapter; (void)type; (void)flags;
+    up_note();
+    assert(focus == &up_view && pp && pp->hDeviceWindow == &up_view);
+    assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);   // plein écran refusé par l'amont : fenêtré
+    atomic_store(&up_main_ran, 0);
+    assert(!pthread_create(&up_main, NULL, up_main_thread, NULL));
+    up_main_started = 1;
+    for (int i = 0; i < 2000 && !atomic_load(&up_main_ran); ++i) usleep(1000);   // ~2 s au plus
+    if (!atomic_load(&up_main_ran)) return (int32_t)D3D9_ERR_INVALIDCALL;   // aurait été un interblocage
+    pp->BackBufferCount = 1;
+    up_device.refs = 1;
+    *out = &up_device;
+    return 0;
+}
+static int32_t up_creation(Fake *self, D3d9HostCreation *p) {
+    (void)self; up_note();
+    p->AdapterOrdinal = 0; p->DeviceType = 1; p->hFocusWindow = &up_view; p->BehaviorFlags = 0x40;
+    return 0;
+}
+static int32_t up_set_render_state(Fake *self, uint32_t state, uint32_t value) { (void)self; (void)state; (void)value; up_note(); return 0; }
+static int32_t up_present(Fake *self, const void *src, const void *dst, void *window, const void *dirty) {
+    (void)self; (void)src; (void)dst; (void)dirty;
+    up_note();
+    assert(!window);
+    return 0;
+}
+static int32_t up_get_swap_chain(Fake *self, uint32_t index, void **out) { (void)self; (void)index; up_note(); *out = NULL; return -1; }
+static void *up_create(unsigned sdk) {
+    assert(sdk == 32);
+    up_note();
+    up_d3d.refs = 1;
+    return &up_d3d;
+}
+static void up_setup(void) {
+    fill(up_d3d_vtbl, 17); fill(up_device_vtbl, 119);
+    up_d3d_vtbl[1] = up_device_vtbl[1] = (void *)up_addref;
+    up_d3d_vtbl[2] = up_device_vtbl[2] = (void *)up_release;
+    up_d3d_vtbl[16] = (void *)up_create_device;
+    up_device_vtbl[9] = (void *)up_creation; up_device_vtbl[14] = (void *)up_get_swap_chain;
+    up_device_vtbl[17] = (void *)up_present; up_device_vtbl[57] = (void *)up_set_render_state;
+    up_calls = up_locked_calls = 0;
+    SDL_SetHint(SDL_HINT_VIDEODRIVER, "dummy");
+    rt_d3d9_set_upstream_library(up_create);
+    rt_d3d9_set_test_view(up_view_of, up_window_of);
+}
+static void up_teardown(void) {
+    rt_d3d9_set_test_view(NULL, NULL);
+    drop_test_library();
+}
+
+RT_CHECK(d3d9_upstream_config_reaches_mtld3d_config) {
+    const char *given = getenv("MTLD3D_CONFIG");
+    char *saved = given ? strdup(given) : NULL;
+    setenv("MTLD3D_CONFIG", "adapter.spoof=amd;shaderCache.enable=true", 1);
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    char defaults[PATH_MAX + 256], want[PATH_MAX + 512];
+    rt_d3d9_upstream_defaults(defaults, sizeof(defaults), getenv("P2_D3D9_VENDOR_ID"), rt_user_root(), rt_executable_dir());
+    snprintf(want, sizeof(want), "%s;adapter.spoof=amd;shaderCache.enable=true", defaults);
+    assert(!strcmp(getenv("MTLD3D_CONFIG"), want));   // valeur de l'utilisateur en dernier : elle l'emporte
+    up_setup();                                        // pas de doublon au rechargement
+    assert(rt_d3d9_available() && !strcmp(getenv("MTLD3D_CONFIG"), want));
+    up_teardown();
+    assert(rt_d3d9_abi() == RT_D3D9_ABI_NONE);
+    if (saved) setenv("MTLD3D_CONFIG", saved, 1); else unsetenv("MTLD3D_CONFIG");
+    free(saved);
+}
+
+// Chaque appel à la bibliothèque amont se fait verrou invité relâché
+// (CreateDevice attend le thread principal) ; le HWND est la NSView ; un
+// appareil plein écran est créé fenêtré et le jeu relit ce qu'il a demandé.
+RT_CHECK(d3d9_upstream_releases_guest_lock_around_library_calls) {
+    up_setup();
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    assert(hwnd);
+    rt_guest_enter();   // comme un thread du jeu
+    unsigned live = rt_d3d9_live_proxies();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1);
+    uint32_t d3d_proxy = c.eax;
+    assert(d3d_proxy && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+
+    uint32_t pp = SCRATCH, out = SCRATCH + 0x100;
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 0 /* plein écran */); W32(pp + 0x30, 60); W32(pp + 0x34, 1);
+    assert(CALL(d3d_proxy, IDirect3D9, CreateDevice, 0, 1, hwnd, 0x40, pp, out).eax == 0);
+    assert(atomic_load(&up_main_ran));
+    uint32_t dev = R32(out);
+    assert(dev && R64(dev + 8) == (uintptr_t)&up_device);
+    assert(R32(pp + 0xc) == 1 && R32(pp + 0x1c) == hwnd && R32(pp + 0x20) == 0 && R32(pp + 0x30) == 60);
+    assert(CALL(dev, IDirect3DDevice9, GetCreationParameters, SCRATCH + 0x200).eax == 0 && R32(SCRATCH + 0x208) == hwnd);
+    for (unsigned i = 0; i < 3; ++i) assert(CALL(dev, IDirect3DDevice9, SetRenderState, 7, i).eax == 0);
+    assert(CALL(dev, IDirect3DDevice9, Present, 0, 0, 0, 0).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0 && rt_d3d9_find_proxy(&up_device) == 0);   // dernier Release : attend le thread principal
+    assert(CALL0(d3d_proxy, IUnknown, Release).eax == 0 && rt_d3d9_live_proxies() == live);
+    assert(held_depth() == 1);   // verrou repris après chaque appel
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    fprintf(stderr, "d3d9 upstream: %u library calls, %u with the guest lock held\n", up_calls, up_locked_calls);
+    assert(up_calls >= 9 && up_locked_calls == 0);
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
+}
+
+// Plein écran rendu fenêtré : ResetEx ne reçoit pas de mode (l'amont refuse
+// un mode avec Windowed = TRUE) ; l'état demandé est gardé par appareil et par
+// chaîne, une chaîne additionnelle fenêtrée ne le change pas pour l'appareil.
+static void *fx_vtbl[134], *fx_chain_vtbl[12];
+static Fake fx_device = {fx_vtbl, 0, 0, NULL, NULL}, fx_implicit = {fx_chain_vtbl, 0, 0, NULL, NULL},
+            fx_extra = {fx_chain_vtbl, 0, 0, NULL, NULL};
+static const void *fx_mode;
+static int32_t fx_reset_ex(Fake *self, D3d9HostParams *pp, const void *mode) {
+    (void)self; up_note();
+    assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);
+    fx_mode = mode;
+    return 0;
+}
+static int32_t fx_create_chain(Fake *self, D3d9HostParams *pp, void **out) {
+    (void)self; up_note(); assert(pp->Windowed == 1);
+    fx_extra.refs = 1; *out = &fx_extra; return 0;
+}
+static int32_t fx_get_chain(Fake *self, uint32_t index, void **out) {
+    (void)self; up_note(); assert(index == 0); ++fx_implicit.refs; *out = &fx_implicit; return 0;
+}
+static int32_t fx_chain_device(Fake *self, void **out) { (void)self; up_note(); ++fx_device.refs; *out = &fx_device; return 0; }
+static int32_t fx_chain_params(Fake *self, D3d9HostParams *pp) {
+    (void)self; up_note(); memset(pp, 0, sizeof(*pp)); pp->BackBufferWidth = 640; pp->Windowed = 1; pp->hDeviceWindow = &up_view;
+    return 0;
+}
+static uint32_t fx_windowed(uint32_t chain) {
+    uint32_t pp = SCRATCH + 0x300;
+    memset(GPTR(pp), 0xcc, 56);
+    assert(CALL(chain, IDirect3DSwapChain9, GetPresentParameters, pp).eax == 0 && R32(pp) == 640);
+    return R32(pp + 0x20) | R32(pp + 0x30) << 1;   // Windowed, fréquence (décalée)
+}
+RT_CHECK(d3d9_upstream_fullscreen_state_per_object) {
+    up_setup();
+    fill(fx_vtbl, 134); fill(fx_chain_vtbl, 12);
+    fx_vtbl[1] = fx_chain_vtbl[1] = (void *)up_addref; fx_vtbl[2] = fx_chain_vtbl[2] = (void *)up_release;
+    fx_vtbl[13] = (void *)fx_create_chain; fx_vtbl[14] = (void *)fx_get_chain; fx_vtbl[132] = (void *)fx_reset_ex;
+    fx_chain_vtbl[8] = (void *)fx_chain_device; fx_chain_vtbl[9] = (void *)fx_chain_params;
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t d3d = c.eax;
+    fx_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &fx_device, D3D9_IDirect3DDevice9Ex), pp = SCRATCH, mode = SCRATCH + 0x100, out = SCRATCH + 0x200;
+    memset(GPTR(mode), 0, 24); W32(mode, 24); W32(mode + 4, 1280); W32(mode + 8, 720); W32(mode + 12, 60); W32(mode + 16, 22);
+
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 1); fx_mode = NULL;   // fenêtré : le mode passe tel quel (à la bibliothèque d'en juger)
+    assert(CALL(dev, IDirect3DDevice9Ex, ResetEx, pp, mode).eax == 0 && fx_mode == GPTR(mode));
+    W32(pp + 0x20, 0); W32(pp + 0x30, 60); fx_mode = GPTR(mode);   // plein écran : rendu fenêtré, sans mode
+    assert(CALL(dev, IDirect3DDevice9Ex, ResetEx, pp, mode).eax == 0 && fx_mode == NULL);
+    assert(R32(pp + 0x20) == 0 && R32(pp + 0x30) == 60);
+
+    memset(GPTR(pp), 0, 56);   // chaîne additionnelle fenêtrée
+    W32(pp, 320); W32(pp + 4, 200); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd); W32(pp + 0x20, 1);
+    assert(CALL(dev, IDirect3DDevice9, CreateAdditionalSwapChain, pp, out).eax == 0);
+    uint32_t extra = R32(out);
+    assert(extra && R32(pp + 0x20) == 1);
+    assert(CALL(dev, IDirect3DDevice9, GetSwapChain, 0, out).eax == 0);
+    uint32_t implicit = R32(out);
+    assert(fx_windowed(implicit) == (0 | 60u << 1));   // chaîne implicite : état de l'appareil, toujours plein écran
+    assert(fx_windowed(extra) == 1);                   // la sienne, fenêtrée
+
+    assert(CALL0(implicit, IUnknown, Release).eax == 0);
+    assert(CALL0(extra, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0 && fx_device.refs == 0);
+    assert(CALL0(d3d, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
+}
+
+// ---------------------------------------------------------------- verrous hors de l'espace invité
+// ABI amont : Lock rend de la mémoire hôte ordinaire, que d3d9_lock.c aliase
+// dans l'espace invité (mêmes pages physiques).
+typedef struct { void **vtbl; uint8_t *bits; uint32_t size, locks, unlocks; } HostBuffer;
+static int32_t hb_lock(HostBuffer *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
+    (void)size; (void)flags; ++self->locks; *out = self->bits + offset; return 0;
+}
+static int32_t hb_unlock(HostBuffer *self) { ++self->unlocks; return 0; }
+static int32_t hb_desc(HostBuffer *self, uint32_t *desc) { memset(desc, 0, 24); desc[4] = self->size; return 0; }
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostTexture;
+static int32_t ht_level_desc(HostTexture *self, uint32_t level, uint32_t *desc) {
+    assert(level == 1); memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+}
+static int32_t ht_lock(HostTexture *self, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    (void)flags; assert(level == 1);
+    size_t offset = rect ? (size_t)rect[1] / 4 * self->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
+    locked->Pitch = (int32_t)self->pitch; locked->pBits = self->bits + offset; return 0;
+}
+static int32_t ht_unlock(HostTexture *self, uint32_t level) { (void)self; assert(level == 1); return 0; }
+
+uint32_t rt_vm_mapped_bytes(void);   // vm.c
+RT_CHECK(d3d9_lock_aliases_host_memory) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    static void *buffer_vtbl_host[14], *texture_vtbl_host[22];
+    buffer_vtbl_host[11] = (void *)hb_lock; buffer_vtbl_host[12] = (void *)hb_unlock; buffer_vtbl_host[13] = (void *)hb_desc;
+    texture_vtbl_host[17] = (void *)ht_level_desc; texture_vtbl_host[19] = (void *)ht_lock; texture_vtbl_host[20] = (void *)ht_unlock;
+    HostBuffer vb = {buffer_vtbl_host, NULL, (uint32_t)(3 * page), 0, 0};
+    assert(!posix_memalign((void **)&vb.bits, page, vb.size));
+    memset(vb.bits, 0, vb.size);
+    assert((uintptr_t)vb.bits < (uintptr_t)M || (uintptr_t)vb.bits - (uintptr_t)M >= RT_VM_END);   // hors de l'espace invité
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(32), out = rt_alloc(4);
+    uint32_t before = rt_vm_mapped_bytes();
+
+    // Lock(offset 100, taille 0 = jusqu'à la fin) : alias, écritures vues des deux côtés.
+    W32(args, 100); W32(args + 4, 0); W32(args + 8, out); W32(args + 12, 0);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    uint32_t data = R32(out);
+    assert(c.eax == 0 && data >= RT_VM_BEGIN && data < RT_VM_END && GPTR(data) != vb.bits + 100);
+    rt_write_span(&c, data, vb.size - 100);   // toute la zone verrouillée est accessible à l'invité
+    W32(data, 0xdeadbeefu);
+    assert(vb.bits[100] == 0xef && vb.bits[103] == 0xde);
+    vb.bits[vb.size - 1] = 0x42;
+    assert(R8(data + vb.size - 101) == 0x42);
+    assert(rt_vm_mapped_bytes() > before);
+
+    // Verrou imbriqué : le premier pointeur reste valide jusqu'au dernier Unlock.
+    W32(args, 0); W32(args + 4, 16);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    uint32_t second = R32(out);
+    assert(c.eax == 0 && second && R8(second + 100) == 0xef);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && R32(data) == 0xdeadbeefu);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && vb.unlocks == 2 && rt_vm_mapped_bytes() == before);   // alias rendus
+
+    // Objet détruit encore verrouillé : alias rendus, compte oublié (adresse réutilisable).
+    W32(args, 0); W32(args + 4, 64);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() > before);
+    d3d9_lock_forget(&vb);
+    assert(rt_vm_mapped_bytes() == before);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);   // « nouvel » objet à la même adresse
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() == before);      // un seul Unlock suffit
+
+    // Texture DXT5, niveau 1, sous-rectangle : la zone va du premier bloc au dernier octet de la dernière rangée.
+    HostTexture tex = {texture_vtbl_host, NULL, 256, 64, 64, 0x35545844};
+    size_t tex_size = (size_t)tex.pitch * 16;
+    assert(!posix_memalign((void **)&tex.bits, page, tex_size));
+    memset(tex.bits, 0x11, tex_size);
+    uint32_t rect = rt_alloc(16), locked = rt_alloc(8);
+    W32(rect, 16); W32(rect + 4, 8); W32(rect + 8, 64); W32(rect + 12, 64);   // blocs (4..15, 2..15)
+    W32(args, 1); W32(args + 4, locked); W32(args + 8, rect); W32(args + 12, 0);
+    d3d9_manual_IDirect3DTexture9_LockRect(&c, &tex, args);
+    uint32_t pitch = R32(locked), bits = R32(locked + 4);
+    assert(c.eax == 0 && pitch == 256 && bits >= RT_VM_BEGIN && bits < RT_VM_END);
+    rt_write_span(&c, bits, 256 * 13 + 12 * 16);   // 14 rangées : 13 pleines + 12 blocs de la dernière
+    W8(bits + 256 * 13 + 12 * 16 - 1, 0x99);
+    assert(tex.bits[256 * 15 + 16 * 15 + 15] == 0x99);
+    W32(args, 1);
+    d3d9_manual_IDirect3DTexture9_UnlockRect(&c, &tex, args);
+    assert(c.eax == 0 && rt_vm_mapped_bytes() == before);
+    rt_free(args); rt_free(out); rt_free(rect); rt_free(locked);
+    rt_guest_leave();
+    free(vb.bits); free(tex.bits);
+    up_teardown();
+}
+
+// Tailles d'alias selon la disposition de mtld3d : ATI2 verrouillé en un octet
+// par texel (lignes de texels), NV12 avec ceil(h / 2) lignes de chrominance.
+// La mémoire du niveau finit sur une limite de page suivie d'une page non
+// projetée : un alias trop long échoue (vm_remap), un alias trop court laisse
+// le dernier octet hors de la vue invitée.
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostSurface;
+static int32_t hs_desc(HostSurface *self, uint32_t *desc) {
+    memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+}
+static int32_t hs_lock(HostSurface *self, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
+    locked->Pitch = (int32_t)self->pitch;
+    locked->pBits = self->bits + (rect ? (size_t)rect[1] * self->pitch + (size_t)rect[0] : 0);
+    return 0;
+}
+static int32_t hs_unlock(HostSurface *self) { (void)self; return 0; }
+static uint8_t *guarded(size_t length, void **region, size_t *region_size) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), body = (length + page - 1) / page * page;
+    *region_size = body + page;
+    uint8_t *r = mmap(NULL, *region_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(r != MAP_FAILED);
+    assert(!munmap(r + body, page));   // page de garde non projetée
+    *region = r; *region_size = body;
+    return r + body - length;          // la fin de la zone tombe sur la garde
+}
+static void lock_last_byte(CPU *c, HostSurface *surface, const int32_t *rect, size_t extent) {
+    uint32_t args = rt_alloc(16), locked = rt_alloc(8), g_rect = 0;
+    if (rect) { g_rect = rt_alloc(16); for (int i = 0; i < 4; ++i) W32(g_rect + 4 * i, (uint32_t)rect[i]); }
+    W32(args, locked); W32(args + 4, g_rect); W32(args + 8, 0);
+    d3d9_manual_IDirect3DSurface9_LockRect(c, surface, args);
+    uint32_t bits = R32(locked + 4);
+    assert(c->eax == 0 && bits >= RT_VM_BEGIN && bits < RT_VM_END);
+    size_t offset = rect ? (size_t)rect[1] * surface->pitch + (size_t)rect[0] : 0;
+    W8(bits + (uint32_t)(extent - offset - 1), 0x5a);   // dernier octet de la zone, vu par le jeu
+    assert(surface->bits[extent - 1] == 0x5a);
+    surface->bits[extent - 1] = 0;
+    d3d9_manual_IDirect3DSurface9_UnlockRect(c, surface, args);
+    assert(c->eax == 0);
+    rt_free(args); rt_free(locked); if (g_rect) rt_free(g_rect);
+}
+RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    static void *surface_vtbl_host[17];
+    surface_vtbl_host[12] = (void *)hs_desc; surface_vtbl_host[13] = (void *)hs_lock; surface_vtbl_host[14] = (void *)hs_unlock;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), region_size;
+    void *region;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t before = rt_vm_mapped_bytes();
+
+    // ATI2 1024x1024 : pitch 1024 (largeur arrondie à 4), 1024 lignes de texels = 1 Mio.
+    HostSurface ati2 = {surface_vtbl_host, NULL, 1024, 1024, 1024, 0x32495441};
+    size_t ati2_size = (size_t)ati2.pitch * ati2.height;
+    ati2.bits = guarded(ati2_size, &region, &region_size);
+    lock_last_byte(&c, &ati2, NULL, ati2_size);
+    lock_last_byte(&c, &ati2, (const int32_t[]){1016, 1016, 1024, 1024}, ati2_size);
+    assert(!munmap(region, region_size));
+
+    // NV12 de hauteur impaire : 33 lignes de luminance + 17 de chrominance. Le
+    // pitch de deux pages rend la demi-ligne perdue visible (une page entière).
+    HostSurface nv12 = {surface_vtbl_host, NULL, (uint32_t)(2 * page), 64, 33, 0x3231564e};
+    size_t nv12_size = (size_t)nv12.pitch * (33 + 17);
+    nv12.bits = guarded(nv12_size, &region, &region_size);
+    lock_last_byte(&c, &nv12, NULL, nv12_size);
+    lock_last_byte(&c, &nv12, (const int32_t[]){2, 2, 64, 32}, nv12_size);   // pointeur décalé : zone jusqu'à la fin, pas au-delà
+    assert(!munmap(region, region_size));
+
+    assert(rt_vm_mapped_bytes() == before);
+    rt_guest_leave();
+    up_teardown();
+}
+
+// LockBox ATI2 : un octet par texel aussi (e2e ati2.rs,
+// an_ati2_scratch_volume_locks_a_byte_per_texel : 24x8x8 → ligne 24, tranche 192).
+typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, slice, width, height, depth, format; } HostVolume;
+static int32_t hv_desc(HostVolume *self, uint32_t *desc) {
+    memset(desc, 0, 28); desc[0] = self->format; desc[4] = self->width; desc[5] = self->height; desc[6] = self->depth; return 0;
+}
+static int32_t hv_lock(HostVolume *self, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
+    (void)flags;
+    locked->Pitch = (int32_t)self->pitch; locked->SlicePitch = (int32_t)self->slice;
+    locked->pBits = self->bits + (box ? (size_t)box[4] * self->slice + (size_t)box[1] * self->pitch + box[0] : 0);
+    return 0;
+}
+static int32_t hv_unlock(HostVolume *self) { (void)self; return 0; }
+RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    static void *volume_vtbl_host[11];
+    volume_vtbl_host[8] = (void *)hv_desc; volume_vtbl_host[9] = (void *)hv_lock; volume_vtbl_host[10] = (void *)hv_unlock;
+    size_t region_size;
+    void *region;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t before = rt_vm_mapped_bytes();
+    // 1024x1024x2 : ligne 1024, tranche 1 Mio, 2 Mio en tout.
+    HostVolume vol = {volume_vtbl_host, NULL, 1024, 1024 * 1024, 1024, 1024, 2, 0x32495441};
+    size_t size = (size_t)vol.slice * vol.depth;
+    vol.bits = guarded(size, &region, &region_size);
+    uint32_t args = rt_alloc(16), locked = rt_alloc(12), box = rt_alloc(24);
+    for (int with_box = 0; with_box < 2; ++with_box) {
+        static const uint32_t b[6] = {1020, 1020, 1024, 1024, 1, 2};   // dernière case de la dernière tranche
+        for (int i = 0; i < 6; ++i) W32(box + 4 * i, b[i]);
+        W32(args, locked); W32(args + 4, with_box ? box : 0); W32(args + 8, 0);
+        d3d9_manual_IDirect3DVolume9_LockBox(&c, &vol, args);
+        uint32_t bits = R32(locked + 8);
+        assert(c.eax == 0 && R32(locked) == 1024 && R32(locked + 4) == 1024 * 1024 && bits);
+        size_t offset = with_box ? (size_t)vol.slice + 1020 * 1024 + 1020 : 0;
+        W8(bits + (uint32_t)(size - offset - 1), 0x5a);
+        assert(vol.bits[size - 1] == 0x5a);
+        vol.bits[size - 1] = 0;
+        d3d9_manual_IDirect3DVolume9_UnlockBox(&c, &vol, args);
+        assert(c.eax == 0 && rt_vm_mapped_bytes() == before);
+    }
+    rt_free(args); rt_free(locked); rt_free(box);
+    assert(!munmap(region, region_size));
+    rt_guest_leave();
+    up_teardown();
+}
+
+// Lock d'un autre thread pendant l'Unlock hôte du premier (verrou invité
+// relâché) : l'alias neuf reste valable jusqu'à son propre Unlock.
+static atomic_int relock_in_unlock, relock_done;
+static int32_t relock_unlock(HostBuffer *self) {
+    ++self->unlocks;
+    if (self->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
+        atomic_store(&relock_in_unlock, 1);
+        while (!atomic_load(&relock_done)) usleep(100);
+    }
+    return 0;
+}
+static HostBuffer *relock_vb;
+static void *relock_unlocker(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(16);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, relock_vb, args);
+    assert(c.eax == 0);
+    rt_free(args);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_lock_alias_survives_an_unlock_racing_a_relock) {
+    up_setup();
+    assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    static void *vtbl[14];
+    vtbl[11] = (void *)hb_lock; vtbl[12] = (void *)relock_unlock; vtbl[13] = (void *)hb_desc;
+    static HostBuffer vb;
+    vb = (HostBuffer){vtbl, NULL, (uint32_t)page, 0, 0};
+    relock_vb = &vb;
+    assert(!posix_memalign((void **)&vb.bits, page, vb.size));
+    memset(vb.bits, 0, vb.size);
+    atomic_store(&relock_in_unlock, 0); atomic_store(&relock_done, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    uint32_t args = rt_alloc(16), out = rt_alloc(4), before = rt_vm_mapped_bytes();
+    W32(args, 0); W32(args + 4, 64); W32(args + 8, out); W32(args + 12, 0);
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);
+    assert(c.eax == 0 && R32(out));
+    rt_guest_leave();
+    pthread_t unlocker;
+    assert(!pthread_create(&unlocker, NULL, relock_unlocker, NULL));
+    while (!atomic_load(&relock_in_unlock)) usleep(100);
+    rt_guest_enter();
+    d3d9_manual_IDirect3DVertexBuffer9_Lock(&c, &vb, args);   // Lock neuf pendant l'Unlock hôte de l'autre thread
+    uint32_t fresh = R32(out);
+    assert(c.eax == 0 && fresh);
+    atomic_store(&relock_done, 1);
+    rt_guest_leave();
+    assert(!pthread_join(unlocker, NULL));
+    rt_guest_enter();
+    W32(fresh + 8, 0x12345678u);   // toujours projeté
+    assert(vb.bits[8] == 0x78);
+    d3d9_manual_IDirect3DVertexBuffer9_Unlock(&c, &vb, args);
+    assert(c.eax == 0 && vb.unlocks == 2 && rt_vm_mapped_bytes() == before);
+    rt_free(args); rt_free(out);
+    rt_guest_leave();
+    free(vb.bits);
+    up_teardown();
+}
+
+// Groupe retiré par le conteneur : le niveau encore verrouillé rend son alias.
+static void *grp_tex_vtbl[22], *grp_surf_vtbl[17];
+static Fake grp_tex, grp_surf;
+static uint8_t *grp_bits;
+static int32_t grp_level(Fake *self, uint32_t level, void **out) { (void)self; assert(level == 0); ++grp_tex.refs; *out = &grp_surf; return 0; }
+static uint32_t grp_surf_addref(Fake *self) { (void)self; return (uint32_t)++grp_tex.refs; }
+static uint32_t grp_surf_release(Fake *self) { (void)self; return (uint32_t)--grp_tex.refs; }
+static int32_t grp_surf_desc(Fake *self, uint32_t *desc) { (void)self; memset(desc, 0, 32); desc[0] = 21; desc[6] = 64; desc[7] = 64; return 0; }
+static int32_t grp_surf_lock(Fake *self, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    (void)self; (void)rect; (void)flags; locked->Pitch = 256; locked->pBits = grp_bits; return 0;
+}
+static int32_t up_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
+                                 uint32_t pool, void **out, void *shared) {
+    (void)self; (void)w; (void)h; (void)levels; (void)usage; (void)format; (void)pool; (void)shared;
+    up_note(); grp_tex.refs = 1; *out = &grp_tex; return 0;
+}
+uint32_t rt_vm_mapped_bytes(void);   // vm.c
+RT_CHECK(d3d9_lock_alias_released_with_its_group) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(grp_tex_vtbl, 22); fill(grp_surf_vtbl, 17);
+    grp_tex_vtbl[1] = (void *)f_addref; grp_tex_vtbl[2] = (void *)f_release; grp_tex_vtbl[10] = (void *)f_get_type;
+    grp_tex_vtbl[18] = (void *)grp_level;
+    grp_surf_vtbl[1] = (void *)grp_surf_addref; grp_surf_vtbl[2] = (void *)grp_surf_release;
+    grp_surf_vtbl[12] = (void *)grp_surf_desc; grp_surf_vtbl[13] = (void *)grp_surf_lock;
+    grp_tex = (Fake){grp_tex_vtbl, 0, 3, NULL, NULL}; grp_surf = (Fake){grp_surf_vtbl, 0, 1, NULL, NULL};
+    up_device_vtbl[23] = (void *)up_create_texture;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax);
+    up_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &up_device, D3D9_IDirect3DDevice9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t before = rt_vm_mapped_bytes();
+    assert(CALL(dev, IDirect3DDevice9, CreateTexture, 64, 64, 1, 0, 21, 1, out, 0).eax == 0);
+    uint32_t tex = R32(out);
+    assert(CALL(tex, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    assert(CALL(level, IDirect3DSurface9, LockRect, locked, 0, 0).eax == 0 && R32(locked + 4));
+    assert(rt_vm_mapped_bytes() > before);
+    assert(CALL0(level, IUnknown, Release).eax == 1);            // le niveau garde son verrou
+    assert(CALL0(tex, IUnknown, Release).eax == 0);              // groupe détruit
+    assert(rt_d3d9_find_proxy(&grp_surf) == 0 && rt_vm_mapped_bytes() == before);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    free(grp_bits);
+    up_teardown();
+}
+
+// LockRect par la texture, UnlockRect par la surface du niveau (et l'inverse) :
+// même sous-ressource, l'alias est rendu.
+static int32_t grp_tex_level_desc(Fake *self, uint32_t level, uint32_t *desc) { return grp_surf_desc(self, desc + 0 * level); }
+static int32_t grp_tex_lock(Fake *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    assert(level == 0); return grp_surf_lock(self, locked, rect, flags);
+}
+static int32_t grp_unlock_level(Fake *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
+static int32_t grp_unlock(Fake *self) { (void)self; return 0; }
+RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(grp_tex_vtbl, 22); fill(grp_surf_vtbl, 17);
+    grp_tex_vtbl[1] = (void *)f_addref; grp_tex_vtbl[2] = (void *)f_release; grp_tex_vtbl[10] = (void *)f_get_type;
+    grp_tex_vtbl[17] = (void *)grp_tex_level_desc; grp_tex_vtbl[18] = (void *)grp_level;
+    grp_tex_vtbl[19] = (void *)grp_tex_lock; grp_tex_vtbl[20] = (void *)grp_unlock_level;
+    grp_surf_vtbl[1] = (void *)grp_surf_addref; grp_surf_vtbl[2] = (void *)grp_surf_release;
+    grp_surf_vtbl[12] = (void *)grp_surf_desc; grp_surf_vtbl[13] = (void *)grp_surf_lock; grp_surf_vtbl[14] = (void *)grp_unlock;
+    grp_tex = (Fake){grp_tex_vtbl, 0, 3, NULL, NULL}; grp_surf = (Fake){grp_surf_vtbl, 0, 1, NULL, NULL};
+    up_device_vtbl[23] = (void *)up_create_texture;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax);
+    up_device.refs = 1;
+    uint32_t dev = d3d9_proxy(&c, &up_device, D3D9_IDirect3DDevice9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t before = rt_vm_mapped_bytes();
+    assert(CALL(dev, IDirect3DDevice9, CreateTexture, 64, 64, 1, 0, 21, 1, out, 0).eax == 0);
+    uint32_t tex = R32(out);
+    assert(CALL(tex, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    for (int round = 0; round < 3; ++round) {   // l'alias ne s'accumule pas
+        assert(CALL(tex, IDirect3DTexture9, LockRect, 0, locked, 0, 0).eax == 0 && R32(locked + 4));
+        assert(rt_vm_mapped_bytes() > before);
+        assert(CALL0(level, IDirect3DSurface9, UnlockRect).eax == 0 && rt_vm_mapped_bytes() == before);
+        assert(CALL(level, IDirect3DSurface9, LockRect, locked, 0, 0).eax == 0 && rt_vm_mapped_bytes() > before);
+        assert(CALL(tex, IDirect3DTexture9, UnlockRect, 0).eax == 0 && rt_vm_mapped_bytes() == before);
+    }
+    assert(CALL0(level, IUnknown, Release).eax == 1);
+    assert(CALL0(tex, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    if (up_main_started) { pthread_join(up_main, NULL); up_main_started = 0; }
+    free(grp_bits);
+    up_teardown();
+}
+
+// Plus de 32 faces / niveaux d'un cube verrouillés par le cube et rendus par
+// leurs surfaces, dans l'ordre inverse : aucun alias ne reste.
+enum { CUBE_LEVELS = 6, CUBE_SUBS = 6 * CUBE_LEVELS };
+static void *cube_many_vtbl[22], *cube_many_surf_vtbl[17];
+static Fake cube_many = {cube_many_vtbl, 0, 5, NULL, NULL}, cube_many_surf[CUBE_SUBS];
+static int32_t cm_level_desc(Fake *self, uint32_t level, uint32_t *desc) { (void)level; return grp_surf_desc(self, desc); }
+static int32_t cm_surface(Fake *self, uint32_t face, uint32_t level, void **out) {
+    assert(face < 6 && level < CUBE_LEVELS); ++self->refs; *out = &cube_many_surf[face * CUBE_LEVELS + level]; return 0;
+}
+static int32_t cm_lock(Fake *self, uint32_t face, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    (void)face; (void)level; return grp_surf_lock(self, locked, rect, flags);
+}
+static int32_t cm_unlock(Fake *self, uint32_t face, uint32_t level) { (void)self; (void)face; (void)level; return 0; }
+static uint32_t cm_surf_addref(Fake *self) { (void)self; return (uint32_t)++cube_many.refs; }
+static uint32_t cm_surf_release(Fake *self) { (void)self; return (uint32_t)--cube_many.refs; }
+RT_CHECK(d3d9_lock_alias_released_through_the_other_interface_many) {
+    up_setup();
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    assert(!posix_memalign((void **)&grp_bits, page, 256 * 64));
+    fill(cube_many_vtbl, 22); fill(cube_many_surf_vtbl, 17);
+    cube_many_vtbl[1] = (void *)f_addref; cube_many_vtbl[2] = (void *)f_release; cube_many_vtbl[10] = (void *)f_get_type;
+    cube_many_vtbl[17] = (void *)cm_level_desc; cube_many_vtbl[18] = (void *)cm_surface;
+    cube_many_vtbl[19] = (void *)cm_lock; cube_many_vtbl[20] = (void *)cm_unlock;
+    cube_many_surf_vtbl[1] = (void *)cm_surf_addref; cube_many_surf_vtbl[2] = (void *)cm_surf_release;
+    cube_many_surf_vtbl[14] = (void *)grp_unlock;
+    for (int i = 0; i < CUBE_SUBS; ++i) cube_many_surf[i] = (Fake){cube_many_surf_vtbl, 0, 1, NULL, NULL};
+    cube_many.refs = 1;
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t cube = d3d9_proxy(&c, &cube_many, D3D9_IDirect3DCubeTexture9), out = SCRATCH + 0x100, locked = SCRATCH + 0x200;
+    uint32_t surfaces[CUBE_SUBS];
+    for (int i = 0; i < CUBE_SUBS; ++i) {
+        assert(CALL(cube, IDirect3DCubeTexture9, GetCubeMapSurface, i / CUBE_LEVELS, i % CUBE_LEVELS, out).eax == 0);
+        surfaces[i] = R32(out);
+    }
+    uint32_t before = rt_vm_mapped_bytes();
+    for (int i = 0; i < CUBE_SUBS; ++i)
+        assert(CALL(cube, IDirect3DCubeTexture9, LockRect, i / CUBE_LEVELS, i % CUBE_LEVELS, locked, 0, 0).eax == 0);
+    for (int i = CUBE_SUBS - 1; i >= 0; --i) assert(CALL0(surfaces[i], IDirect3DSurface9, UnlockRect).eax == 0);
+    assert(rt_vm_mapped_bytes() == before);
+    for (int i = 0; i < CUBE_SUBS; ++i) assert(CALL0(surfaces[i], IUnknown, Release).eax > 0);
+    assert(CALL0(cube, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    free(grp_bits);
+    up_teardown();
+}
+
+// Dernier Release en cours sur un thread (verrou invité relâché) pendant
+// qu'un autre reçoit un objet à la même adresse : il ne doit pas recevoir
+// l'ancien mandataire, que le premier va retirer.
+static void *race_vtbl[5];
+static Fake race_object = {race_vtbl, 0, 0, NULL, NULL};
+static atomic_int race_in_release, race_go;
+static uint32_t race_release(Fake *self) {
+    atomic_store(&race_in_release, 1);
+    while (!atomic_load(&race_go)) usleep(100);
+    usleep(20000);   // le thread du jeu atteint d3d9_proxy pendant ce temps
+    return (uint32_t)--self->refs;
+}
+static uint32_t race_proxy;
+static void *race_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    assert(CALL0(race_proxy, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_its_proxy) {
+    up_setup();
+    assert(rt_d3d9_available());
+    fill(race_vtbl, 5); race_vtbl[1] = (void *)f_addref; race_vtbl[2] = (void *)race_release;
+    race_object.refs = 1;
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    race_proxy = d3d9_proxy(&c, &race_object, D3D9_IDirect3DVertexDeclaration9);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, race_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    race_object.refs = 1;   // « nouvel » objet rendu à la même adresse par la bibliothèque
+    uint32_t fresh = d3d9_proxy(&c, &race_object, D3D9_IDirect3DVertexDeclaration9);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    rt_guest_enter();
+    assert(R32(fresh + 4) == tag(D3D9_IDirect3DVertexDeclaration9));   // vivant (peut réutiliser le bloc de l'ancien)
+    assert(rt_d3d9_find_proxy(&race_object) == fresh);
+    rt_guest_leave();
+    up_teardown();
+}
+
+// Même course sur un niveau : le dernier Release de la texture détruit aussi
+// ses surfaces de niveau, dont l'adresse peut revenir à un autre objet.
+static void *rc_tex_vtbl[22], *rc_level_vtbl[17];
+static Fake rc_tex = {rc_tex_vtbl, 0, 3, NULL, NULL}, rc_level = {rc_level_vtbl, 0, 1, NULL, NULL};
+static int32_t rc_get_level(Fake *self, uint32_t level, void **out) { (void)level; ++self->refs; *out = &rc_level; return 0; }
+static uint32_t rc_level_release(Fake *self) { (void)self; return (uint32_t)--rc_tex.refs; }
+static uint32_t rc_tex_proxy;
+static void *rc_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();
+    assert(CALL0(rc_tex_proxy, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_a_child_proxy) {
+    up_setup();
+    assert(rt_d3d9_available());
+    fill(rc_tex_vtbl, 22); fill(rc_level_vtbl, 17);
+    rc_tex_vtbl[1] = (void *)f_addref; rc_tex_vtbl[2] = (void *)race_release; rc_tex_vtbl[10] = (void *)f_get_type;
+    rc_tex_vtbl[18] = (void *)rc_get_level;
+    rc_level_vtbl[1] = (void *)f_addref; rc_level_vtbl[2] = (void *)rc_level_release;
+    rc_tex.refs = 1;
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c);
+    rc_tex_proxy = d3d9_proxy(&c, &rc_tex, D3D9_IDirect3DTexture9);
+    uint32_t out = SCRATCH + 0x100;
+    assert(CALL(rc_tex_proxy, IDirect3DTexture9, GetSurfaceLevel, 0, out).eax == 0);
+    uint32_t level = R32(out);
+    assert(level && rc_tex.refs == 2);
+    assert(CALL0(level, IUnknown, Release).eax == 1);   // le niveau vit tant que la texture vit
+    assert(rt_d3d9_find_proxy(&rc_level) == level);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, rc_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    rc_level.refs = 1;   // surface neuve rendue à l'adresse de l'ancien niveau
+    uint32_t fresh = d3d9_proxy(&c, &rc_level, D3D9_IDirect3DSurface9);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    rt_guest_enter();
+    assert(R32(fresh + 4) == tag(D3D9_IDirect3DSurface9));   // pas retiré avec l'ancien groupe
+    assert(rt_d3d9_find_proxy(&rc_level) == fresh);
+    rt_guest_leave();
+    up_teardown();
+}
+
+// Appareil plein écran créé à l'adresse d'un ancien dont le dernier Release
+// est en cours : l'état publié pour le neuf survit au retrait de l'ancien.
+static int32_t fx_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+                                void **out) {
+    (void)self; (void)adapter; (void)type; (void)focus; (void)flags;
+    up_note(); assert(pp->Windowed == 1);
+    *out = &fx_device; return 0;   // compte posé après le Release de l'ancien (même Fake)
+}
+static uint32_t fx_old_proxy;
+static void *fx_releaser(void *arg) {
+    (void)arg;
+    rt_guest_enter();   // sans CALL : la pile de test sert au thread principal
+    CPU c; rt_cpu_reset(&c);
+    uint32_t frame = rt_alloc(8);
+    W32(frame, fx_old_proxy);
+    d3d9_manual_IUnknown_Release(&c, &fx_device, frame + 4);
+    assert(c.eax == 0);
+    rt_free(frame);
+    rt_guest_leave();
+    return NULL;
+}
+RT_CHECK(d3d9_upstream_fullscreen_state_survives_an_older_release) {
+    up_setup();
+    fill(fx_vtbl, 134); fill(fx_chain_vtbl, 12);
+    fx_vtbl[1] = fx_chain_vtbl[1] = (void *)up_addref; fx_vtbl[2] = (void *)race_release; fx_chain_vtbl[2] = (void *)up_release;
+    fx_vtbl[14] = (void *)fx_get_chain;
+    fx_chain_vtbl[8] = (void *)fx_chain_device; fx_chain_vtbl[9] = (void *)fx_chain_params;
+    up_d3d_vtbl[16] = (void *)fx_create_device;
+    uint32_t hwnd = rt_handle_new(&fake_window, RT_SDL_WINDOW);
+    atomic_store(&race_in_release, 0); atomic_store(&race_go, 0);
+    rt_guest_enter();
+    CPU c; rt_cpu_reset(&c); c.esp = STACK;
+    PUSH(&c, 32); PUSH(&c, RT_RETURN_SENTINEL);
+    assert(rt_shim(&c, "Direct3DCreate9") == 1 && c.eax && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
+    uint32_t d3d = c.eax;
+    fx_device.refs = 1;
+    fx_old_proxy = d3d9_proxy(&c, &fx_device, D3D9_IDirect3DDevice9);
+    rt_guest_leave();
+    pthread_t releaser;
+    assert(!pthread_create(&releaser, NULL, fx_releaser, NULL));
+    while (!atomic_load(&race_in_release)) usleep(100);
+    rt_guest_enter();
+    atomic_store(&race_go, 1);
+    uint32_t pp = SCRATCH, out = SCRATCH + 0x200;
+    memset(GPTR(pp), 0, 56);
+    W32(pp, 1280); W32(pp + 4, 720); W32(pp + 8, 22); W32(pp + 0x18, 1); W32(pp + 0x1c, hwnd);
+    W32(pp + 0x20, 0); W32(pp + 0x30, 60);   // plein écran
+    assert(CALL(d3d, IDirect3D9, CreateDevice, 0, 1, hwnd, 0x40, pp, out).eax == 0);
+    uint32_t dev = R32(out);
+    rt_guest_leave();
+    assert(!pthread_join(releaser, NULL));
+    fx_device.refs = 1;   // le nouvel appareil
+    rt_guest_enter();
+    assert(R32(dev + 4) == tag(D3D9_IDirect3DDevice9));
+    assert(CALL(dev, IDirect3DDevice9, GetSwapChain, 0, out).eax == 0);
+    uint32_t implicit = R32(out);
+    assert(fx_windowed(implicit) == (0 | 60u << 1));   // état du nouvel appareil, pas effacé
+    assert(CALL0(implicit, IUnknown, Release).eax == 0);
+    assert(CALL0(dev, IUnknown, Release).eax == 0);
+    assert(CALL0(d3d, IUnknown, Release).eax == 0);
+    rt_guest_leave();
+    rt_handle_free(hwnd, RT_SDL_WINDOW);
+    up_teardown();
 }

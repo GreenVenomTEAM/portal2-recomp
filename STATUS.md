@@ -3,9 +3,11 @@
 ## Current state (18 November 2026, v0.4.0)
 
 - **Mac**: playable from `~/Applications/Portal 2 Natif.app`. Metal
-  (Direct3D 9 bridge to mtld3d) is the default renderer when `libd3d9metal` is
-  available (built by `setup.sh` with Rust, or prebuilt from the host-library
-  download), OpenGL (togl) otherwise. Measurements below.
+  (Direct3D 9 bridge to mtld3d) is the default renderer when the Metal
+  library is available: upstream mtld3d's `libd3d9` on macOS 26 and newer,
+  the fork's `libd3d9metal` on older macOS and on iPhone (built by `setup.sh`
+  with Rust, or prebuilt from the host-library download), OpenGL (togl)
+  otherwise. Measurements below.
 - **iPhone 15 Pro Max**: playable at a steady 60 fps, touch controls, portals
   fired by back taps, Settings page ([docs/ios.md](docs/ios.md)).
 - **Co-op** over the LAN: Mac ↔ Mac and Mac ↔ iPhone, connection and map load
@@ -60,8 +62,8 @@ points on this MacBook); Retina mode really renders 2560×1440 in a
 on a loaded machine. PGO (26 Oct.): 720p 156.8 → 167.3 fps (+7 %), 1440p
 ≈ +2 % (GPU-saturated).
 
-**Portal 2, Mac, Metal vs OpenGL** (5 Nov., laser_over_goo, 2560×1440,
-MSAA 4, `tools/bench_renderer.py`): **122 vs 81 fps**, map load 13 s instead of
+**Portal 2, Mac, Metal vs OpenGL** (5 Nov., the fork's library,
+laser_over_goo, 2560×1440, MSAA 4, `tools/bench_renderer.py`): **122 vs 81 fps**, map load 13 s instead of
 25 s ([docs/d3d9-bridge.md](docs/d3d9-bridge.md)).
 
 **MSAA and anisotropy** (26–27 Oct., 1440p Retina): togl performs 6 MSAA

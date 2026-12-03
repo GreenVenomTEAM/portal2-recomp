@@ -63,6 +63,21 @@ typedef struct { uint32_t AdapterOrdinal, DeviceType; void *hFocusWindow; uint32
 typedef struct { int32_t Pitch, SlicePitch; void *pBits; } D3d9HostLocked;   // D3DLOCKED_RECT et D3DLOCKED_BOX
 
 #define D3D9_VTBL(self) (*(void *const *const *)(self))
+// Appel vers la bibliothèque native. Avec l'ABI amont (libd3d9.dylib de
+// mtld3d, sans table de rappels ni blocking_begin/end), le verrou invité est
+// relâché pendant tout l'appel : CreateDevice, Reset,
+// CreateAdditionalSwapChain et le dernier Release du périphérique attendent
+// le thread principal, qui est un thread invité ; et une attente du verrou
+// d'API de la bibliothèque (périphérique MULTITHREADED) sous le verrou invité
+// pourrait former un cycle avec lui. Aucune structure du pont ne doit être
+// touchée pendant l'appel, ni un pointeur Entry gardé à travers lui. Avec
+// l'ABI de la branche (d3d9metal_init) : rt_d3d9_unlocked_calls vaut 0, rien
+// ne change, la bibliothèque relâche le verrou elle-même autour de ses attentes.
+extern int rt_d3d9_unlocked_calls;
+#define D3D9_HOST(expr) __extension__({ unsigned d3d9_saved_ = rt_d3d9_unlocked_calls ? rt_guest_suspend() : 0; \
+    __typeof__(expr) d3d9_r_ = (expr); if (d3d9_saved_) rt_guest_resume(d3d9_saved_); d3d9_r_; })
+#define D3D9_HOST_VOID(expr) do { unsigned d3d9_saved_ = rt_d3d9_unlocked_calls ? rt_guest_suspend() : 0; \
+    (expr); if (d3d9_saved_) rt_guest_resume(d3d9_saved_); } while (0)
 static inline float d3d9_f32(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
 
 void *d3d9_in(CPU *c, uint32_t guest, uint64_t size);
@@ -84,7 +99,8 @@ void *d3d9_shared(CPU *c, uint32_t guest, int user_memory, void **slot);
 void d3d9_user_memory_check(CPU *c, void *slot, uint32_t width, uint32_t height, uint32_t format);
 uint64_t d3d9_image_bytes(uint32_t width, uint32_t height, uint32_t format);
 void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *host, int input);
-void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *host);
+void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *host, const void *owner);
+void *d3d9_fullscreen_mode_in(CPU *c, uint32_t guest);
 void *d3d9_adapter_id_in(CPU *c, uint32_t guest, D3d9HostAdapterId *host);
 void d3d9_adapter_id_out(CPU *c, uint32_t guest, const D3d9HostAdapterId *host);
 void *d3d9_creation_in(CPU *c, uint32_t guest, D3d9HostCreation *host);
@@ -97,6 +113,8 @@ extern int (*rt_d3d9_window_gamma_get)(void *window, uint16_t *ramp);
 void *d3d9_locked_in(CPU *c, uint32_t guest, D3d9HostLocked *host, uint32_t guest_size);
 void d3d9_lockrect_out(CPU *c, uint32_t guest, const D3d9HostLocked *host, int ok);
 void d3d9_lockbox_out(CPU *c, uint32_t guest, const D3d9HostLocked *host, int ok);
+const void *d3d9_parent_of(const void *host);   // conteneur (GetSurfaceLevel, GetCubeMapSurface)
+void d3d9_lock_forget(void *object);   // d3d9_lock.c : dernier Release d'un objet hôte
 const void *d3d9_shader(CPU *c, uint32_t guest);
 const void *d3d9_decl(CPU *c, uint32_t guest);
 const void *d3d9_rgndata(CPU *c, uint32_t guest);
@@ -131,3 +149,17 @@ int rt_d3d9_available(void);
 extern void (*volatile rt_d3d9_on_present)(void);
 // Plafonds mémoire posés devant MTLD3D_CONFIG avant d3d9metal_init.
 extern const char rt_d3d9_memory_defaults[];
+
+// ABI de la bibliothèque chargée. FORK : libd3d9metal (d3d9metal_init, table
+// D3D9MetalHost) ; UPSTREAM : libd3d9 de mtld3d (Direct3DCreate9 et
+// Direct3DCreate9Ex seuls). NONE tant que rien n'est prêt.
+enum { RT_D3D9_ABI_NONE, RT_D3D9_ABI_FORK, RT_D3D9_ABI_UPSTREAM };
+int rt_d3d9_abi(void);
+int rt_d3d9_detect_abi(void *handle, void *(*symbol)(void *handle, const char *name));   // dlsym ou substitut (tests)
+// Tests : bibliothèque amont factice (Direct3DCreate9), NULL pour revenir au dlopen.
+void rt_d3d9_set_upstream_library(d3d9metal_create_fn create);
+// Tests sans fenêtre, ABI amont : NSView* d'une fenêtre et inverse (NULL : SDL_MetalView).
+void rt_d3d9_set_test_view(void *(*view)(void *window), void *(*window)(void *view));
+// Clés posées devant MTLD3D_CONFIG pour l'amont (voir d3d9.c) ; rend des RT_D3D9_CONFIG_*.
+enum { RT_D3D9_CONFIG_CACHE_OFF = 1 };
+int rt_d3d9_upstream_defaults(char *out, size_t size, const char *vendor, const char *user_root, const char *exe_dir);

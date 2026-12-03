@@ -278,13 +278,27 @@ enum {
 #define D3D9_SLOT_IUnknown_QueryInterface 0
 #define D3D9_SLOT_IUnknown_Release 2
 
+void d3d9_manual_IDirect3DCubeTexture9_LockRect(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DCubeTexture9_UnlockRect(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DDevice9_SetGammaRamp(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DIndexBuffer9_Lock(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DIndexBuffer9_Unlock(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DQuery9_GetData(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DQuery9_Issue(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DResource9_SetPrivateData(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DSurface9_GetContainer(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DSurface9_LockRect(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DSurface9_UnlockRect(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DTexture9_LockRect(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DTexture9_UnlockRect(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVertexBuffer9_Lock(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVertexBuffer9_Unlock(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DVertexDeclaration9_GetDeclaration(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DVolume9_GetContainer(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVolume9_LockBox(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IDirect3DVolume9_SetPrivateData(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVolume9_UnlockBox(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVolumeTexture9_LockBox(CPU *c, void *self, uint32_t a);
+void d3d9_manual_IDirect3DVolumeTexture9_UnlockBox(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a);
 void d3d9_manual_IUnknown_Release(CPU *c, void *self, uint32_t a);

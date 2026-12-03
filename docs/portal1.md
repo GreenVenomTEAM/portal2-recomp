@@ -48,7 +48,7 @@ owns Portal, then open the app.
 
 - Saves and settings: `~/Library/Application Support/Portal Natif/userdata`.
 - Log: `~/Library/Logs/PortalNatif.log`.
-- Renderer: **Metal** when `libd3d9metal` is there, as for Portal 2. To force
+- Renderer: **Metal** when the Metal library is there, as for Portal 2. To force
   OpenGL: `open --env P2_RENDERER=opengl -a "Portal Natif"`.
 - `./uninstall.sh` offers to remove the Portal app and, if you confirm, its
   saves, with separate questions for the other games.
@@ -73,7 +73,7 @@ owns Portal, then open the app.
   config). See [steam.md](steam.md).
 - **Toolchain**: the same Source 2013 engine as Half-Life 2's recent depot,
   so the same D3D9 bridge (`shaderapivk.so` creates Direct3D through
-  `Direct3DCreate9Ex`) applies; without `libd3d9metal` the game uses OpenGL.
+  `Direct3DCreate9Ex`) applies; without the Metal library the game uses OpenGL.
 - **No portal gun upgrade**: Portal 1 keeps the dual portal gun for most of
   the game, so Portal 2's touch layout (both portal buttons, back taps fire)
   fits as it is.

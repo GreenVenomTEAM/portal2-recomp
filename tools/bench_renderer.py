@@ -11,8 +11,9 @@ console (-condebug); the script waits for the end of the map load
 measures `--duration` seconds, then kills the game.
 
 Per run: average fps, frame-time p50/p95/p99, 1 % low, frames > 50/100 ms
-after the load (first round = cold application caches: mtld3d's
-d3d9metal-cache, togl's update/glshaders.cfg), time inside present,
+after the load (first round = cold application caches: the fork's
+d3d9metal-cache or upstream mtld3d's mtld3d_shaders.bin next to the binary,
+togl's update/glshaders.cfg), time inside present,
 CPU time per frame of the presenting thread and of the whole process
 (proc_pid_rusage: CPU time, cycles, instructions), memory footprint, load
 time; GPU time with --gpu-timing (perturbs the run, see STATUS.md).
@@ -48,7 +49,9 @@ import localconfig  # noqa: E402
 
 ROOT = games.ROOT
 GAME = games.profile({'game': 'portal2'})   # Portal 2 only: its maps, load marker and folders
-DEFAULT_DYLIB = ROOT.parent / 'mtld3d/native/target/release/libd3d9metal.dylib'
+# The Metal library when neither --d3d9-dylib, P2_D3D9METAL nor config/local.json
+# (d3d9metal_dylib) names one: setup.sh's build of upstream mtld3d's libd3d9.
+DEFAULT_DYLIB = ROOT / 'deps/mtld3d/windows/target/native/aarch64-apple-darwin/production/libd3d9.dylib'
 LOAD_MARKER = 'Redownloading all lightmaps'
 ERROR_PATTERN = re.compile(r'guest trap|host SIG|Failed to create D3D9')
 # Variables that would change what a run measures; removed from the inherited environment.
@@ -226,6 +229,25 @@ def read_video(text):
 
 
 # ------------------------------------------------------------------ plan
+# Upstream mtld3d's shader cache, next to the host executable (no key moves it).
+UPSTREAM_CACHE = 'mtld3d_shaders.bin'
+
+
+def upstream_library(path):
+    """True for upstream mtld3d's libd3d9 (exports Direct3DCreate9, not
+    d3d9metal_init), as runtime/d3d9.c tells them apart; by file name
+    (libd3d9.dylib) when the exports cannot be read."""
+    path = Path(path)
+    if path.is_file():
+        try:
+            names = subprocess.run(['nm', '-gU', str(path)], capture_output=True, text=True, check=True).stdout.split()
+        except (OSError, subprocess.CalledProcessError):
+            names = []
+        if '_d3d9metal_init' in names: return False
+        if '_Direct3DCreate9' in names: return True
+    return path.name == 'libd3d9.dylib'
+
+
 def build_plan(args, config):
     width, height = (int(v) for v in args.size.lower().split('x'))
     renderers = [r.strip() for r in args.renderers.split(',') if r.strip()]
@@ -256,9 +278,16 @@ def build_plan(args, config):
                                      config.get('game_root', '<game_root>'), config.get('linux_root', '<linux_root>'),
                                      copy, game_args)
             cold = args.cold and round_index == 1
-            cache = copy / ('d3d9metal-cache' if renderer == 'd3d9' else 'update/glshaders.cfg')
+            if renderer == 'd3d9':
+                caches = [copy / 'd3d9metal-cache']
+                # Upstream ignores P2_D3D9_CACHE: its cache sits next to the
+                # executable, the resolved one the command runs.
+                if upstream_library(args.d3d9_dylib): caches.append(Path(command[0]).parent / UPSTREAM_CACHE)
+            else:
+                caches = [copy / 'update/glshaders.cfg']
             runs.append({'renderer': renderer, 'round': round_index, 'cold': cold, 'copy': str(copy),
-                         'copy_source': str(source), 'cache': str(cache), 'env': env, 'command': command,
+                         'copy_source': str(source), 'caches': [str(c) for c in caches], 'env': env,
+                         'command': command,
                          'video': video_settings(width, height, args.msaa, args.aniso)})
     return runs
 
@@ -274,7 +303,7 @@ def describe(runs, args, out, language_args):
         print(f'\n# round {run["round"]} {run["renderer"]}{" (cold caches)" if run["cold"] else ""}')
         if not Path(run['copy']).exists():
             print(f'copy user data (first use only): {run["copy_source"]} -> {run["copy"]}')
-        if run['cold']: print(f'remove: {run["cache"]}')
+        if run['cold']: print(f'remove: {", ".join(run["caches"])}')
         print(f'video.txt ({run["copy"]}/update/cfg/video.txt): ' +
               ', '.join(f'setting.{k}={v}' for k, v in run['video'].items()))
         print(f'truncate: {run["copy"]}/portal2/console.log')
@@ -329,9 +358,11 @@ def prepare(run, run_dir):
     copy = Path(run['copy'])
     if not copy.exists(): shutil.copytree(run['copy_source'], copy, symlinks=True)
     if run['cold']:
-        cache = Path(run['cache'])
-        if cache.is_dir(): shutil.rmtree(cache)
-        elif cache.exists(): cache.unlink()
+        for cache in map(Path, run['caches']):
+            # A link or file goes, never what a link points to; upstream's
+            # cache is a file, so a directory of that name is left alone.
+            if cache.is_symlink() or cache.is_file(): cache.unlink()
+            elif cache.is_dir() and cache.name != UPSTREAM_CACHE: shutil.rmtree(cache)
     video = copy / 'update/cfg/video.txt'
     video.parent.mkdir(parents=True, exist_ok=True)
     before = video.read_text(errors='replace') if video.exists() else ''
@@ -506,7 +537,8 @@ def parse_args(argv=None):
     p.add_argument('--gpu-timing', action='store_true', help='P2_GPU_TIMING=1 on GL, RUST_LOG=mtld3d::perf=info '
                    'on D3D9 (needs an MTLD3D_PERF=1 build); both slow the run')
     p.add_argument('--binary', default=str(ROOT / GAME['binary']))
-    p.add_argument('--d3d9-dylib', default=os.environ.get('P2_D3D9METAL') or str(DEFAULT_DYLIB))
+    p.add_argument('--d3d9-dylib', default=None, help='Metal library, either ABI (default: P2_D3D9METAL, '
+                   'else d3d9metal_dylib of config/local.json, else setup.sh\'s build)')
     p.add_argument('--mtld3d-config', default='', help='appended to MTLD3D_CONFIG (e.g. shader.asyncCompile=false)')
     p.add_argument('--extra', default='', help='more game arguments, e.g. "+mat_forceaniso 1"')
     p.add_argument('--config', default=str(ROOT / 'config/local.json'))
@@ -515,6 +547,14 @@ def parse_args(argv=None):
     p.add_argument('--analyze', metavar='DIR', help='recompute results.md/json from an earlier results directory')
     p.add_argument('--no-checks', action='store_true', help='skip the Steam / machine load / file checks')
     return p.parse_args(argv)
+
+
+def default_dylib(given, config, environ=None):
+    """The Metal library to measure: --d3d9-dylib, else P2_D3D9METAL, else the
+    one setup.sh recorded (d3d9metal_dylib), else DEFAULT_DYLIB."""
+    environ = os.environ if environ is None else environ
+    chosen = given or environ.get('P2_D3D9METAL') or config.get('d3d9metal_dylib') or DEFAULT_DYLIB
+    return str(Path(chosen).expanduser())
 
 
 def settings_of(args, date):
@@ -536,6 +576,7 @@ def main(argv=None):
         return 0
     config_path = Path(args.config)
     config = localconfig.game_config(localconfig.load(config_path), GAME['name'])
+    args.d3d9_dylib = default_dylib(args.d3d9_dylib, config)
     date = time.strftime('%Y%m%d-%H%M%S')
     out = Path(args.out) if args.out else ROOT / 'build/bench' / date
     runs = build_plan(args, config)
@@ -548,7 +589,7 @@ def main(argv=None):
         if not config: problems.append(f'{config_path} missing')
         if not Path(args.binary).exists(): problems.append(f'{args.binary} missing (tools/build_game.py --release)')
         if 'd3d9' in args.renderers and not Path(args.d3d9_dylib).exists():
-            problems.append(f'{args.d3d9_dylib} missing (cargo build --release -p d3d9metal in mtld3d/native)')
+            problems.append(f'{args.d3d9_dylib} missing (./setup.sh builds it, or pass --d3d9-dylib)')
         if subprocess.run(['pgrep', '-x', 'steam_osx'], capture_output=True).returncode:
             problems.append('Steam client not running (open Steam and log in first)')
         if problems: sys.exit('bench_renderer: ' + '; '.join(problems) + ' (--no-checks to ignore)')

@@ -150,7 +150,7 @@ free Apple developer accounts cannot sign: it would need a paid account.
   "steam_api_dylib": "/path/to/steam_api.bundle/Contents/MacOS/libsteam_api.dylib",
   "user_dir": "/path/to/saves",
   "language": "french",
-  "d3d9metal_dylib": "/path/to/libd3d9metal.dylib",
+  "d3d9metal_dylib": "/path/to/libd3d9.dylib",
   "d3d9metal_ios": {"device": "/path/to/libd3d9metal.a"},
   "ios_bundle_id": "com.yourname.portal2",
   "host_prefix": "/path/to/deps/p2-host-deps-1-macos-arm64",
@@ -241,8 +241,8 @@ the app launch) takes `--images <prep dir> --game-dir <game> [--linux-root <depo
 [--user-dir <saves>] -- <game arguments>` (`src/main.c`).
 
 The app (`python3 tools/make_app.py`, see the README) holds a copy of the
-binary, its host dylibs, Valve's `libsteam_api.dylib` and `libd3d9metal.dylib`
-in `Contents/Frameworks`, and the prep files, `language.py`, a copy of the
+binary, its host dylibs, Valve's `libsteam_api.dylib` and the Metal library
+(`libd3d9.dylib`, or the fork's `libd3d9metal.dylib`) in `Contents/Frameworks`, and the prep files, `language.py`, a copy of the
 config and the Fontconfig configuration in `Contents/Resources`. It passes no
 `-w/-h`: resolution and mode come from the Video menu, saved in
 `update/cfg/video.txt`.
@@ -276,7 +276,7 @@ Rows marked *OpenGL* do nothing on Metal.
 | `P2_FRAME_DUMP=/path/to/file.ppm` | *OpenGL*: back-buffer capture |
 | `P2_FPS=1` | host frame counter visible from the start (F3 toggles it) |
 | `P2_HIDDEN_WINDOWS=1` | hidden window, vsync off (what `run_game.py` does without `--show`) |
-| `P2_FAKE_FOCUS=1` | with a hidden window, tells the game once that it has focus |
+| `P2_FAKE_FOCUS=1` | tells the game once that its window has focus, then hides focus losses from it (benchmarks: a window opened behind another app would otherwise sleep 50 ms per frame) |
 | `P2_SYS_ERROR_CRASH=1` | do not add `-nominidumps`: a fatal engine error (`Sys_Error`) crashes on guest address 0 as on Linux, with the guest backtrace, instead of exiting with status 100 |
 | `P2_RETINA=0` | screen reported in points instead of pixels |
 | `P2_RENDERER=opengl` / `d3d9` (or `gl` / `metal`) | force OpenGL, or make a missing Metal library an explicit message |
@@ -303,13 +303,15 @@ Host faults are translated into a guest address plus a guest stack.
 Maintainer steps; users never need them.
 
 1. **Host libraries**, when a version in `tools/build_host_deps.sh` or
-   `MTLD3D_REV` in `setup.sh` changes: bump `BUNDLE_VERSION`, run
-   `tools/build_host_deps.sh` (needs `cmake`, `ninja`, `pkg-config`, Rust;
+   `MTLD3D_REV` or `MTLD3D_FORK_REV` in `setup.sh` changes: bump `BUNDLE_VERSION`, run
+   `tools/build_host_deps.sh` (needs `cmake`, `ninja`, `pkg-config`, Rust 1.100+;
    meson goes in a venv), upload `p2-host-deps-<n>-macos-arm64.tar.xz` to a
    release tagged `host-deps-<n>`, then set `HOST_DEPS_NAME`,
    `HOST_DEPS_URL` and `HOST_DEPS_SHA256` in `setup.sh`. The script checks
-   that every library is relocatable (`@rpath`), targets macOS 13 and holds
-   no path of the build machine. Sources and checksums are Homebrew's.
+   that every library is relocatable (`@rpath`), targets macOS 13 (upstream
+   mtld3d's `libd3d9`: macOS 26, upstream's own target; the fork's
+   `libd3d9metal` stays beside it for older macOS) and holds no path of
+   the build machine. Sources and checksums are Homebrew's.
 2. **Signing, once per Mac**: a "Developer ID Application" certificate in
    the keychain (Xcode > Settings > Accounts > your team > Manage
    Certificates > + > Developer ID Application; the team's Account Holder

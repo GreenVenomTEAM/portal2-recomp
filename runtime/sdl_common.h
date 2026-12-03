@@ -45,6 +45,9 @@ int rt_sdl_window_gamma_get(void *window, uint16_t *ramp);   // rampe actuelle d
 // SDL_Window* hôte avec la taille de rendu en pixels (NULL si non Metal).
 uint32_t rt_sdl_window_flags(uint32_t guest_flags);
 void *rt_sdl_metal_layer(void *window, uint32_t *width, uint32_t *height);
+// SDL_MetalView (NSView* sur macOS) de la même fenêtre, et la fenêtre d'une telle vue (NULL : inconnue).
+void *rt_sdl_metal_view(void *window, uint32_t *width, uint32_t *height);
+void *rt_sdl_metal_view_window(void *view);
 void *rt_sdl_metal_window(void);           // fenêtre Metal créée en dernier, ou NULL
 uint64_t rt_frame_log_tick(void);          // compteur d'images P2_FRAME_LOG (sdl_video.c), appelé à chaque Present/échange
 // Modes de l'écran 0 tels que le jeu les voit par SDL_GetDesktopDisplayMode

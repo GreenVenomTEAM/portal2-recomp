@@ -8,13 +8,17 @@ first short test on the same phone, at 60 fps; see [Half-Life 2](#half-life-2).
 
 Instead of gl4es, the app can render through the native Direct3D 9 path
 described in [d3d9-bridge.md](d3d9-bridge.md): `shaderapivk.so` → bridge →
-libd3d9metal (mtld3d) → Metal. It is the default when the app is built with the
+libd3d9metal → Metal. The library comes from a fork of mtld3d
+([kanapitsas/mtld3d](https://github.com/kanapitsas/mtld3d/tree/feat/native-host),
+branch `feat/native-host`), since upstream mtld3d, which the Mac app uses, has
+no iOS build. It is the default when the app is built with the
 library and the GPU supports BC textures; otherwise the app uses gl4es. It
 is about 20–25 % faster than OpenGL on an iPhone 15 Pro Max
 ([measurements](../STATUS.md#measurements)) and fixes the too-dark image of
 the gl4es path.
 
-`./setup.sh --ios` builds and links the library when Rust from rustup is
+`./setup.sh --ios` builds the fork at a pinned commit (`MTLD3D_FORK_REV`, in
+`deps/mtld3d-native`) and links the library when Rust 1.99+ from rustup is
 installed (Homebrew's `rust` has no iOS target; the app then uses OpenGL). By hand:
 
 ```sh

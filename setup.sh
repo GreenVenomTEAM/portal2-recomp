@@ -11,9 +11,12 @@
 # Host libraries (SDL2, FreeType, Fontconfig) come from Homebrew when it has
 # them all, else from a prebuilt bundle downloaded from this project's GitHub
 # releases (SHA-256 checked; tools/build_host_deps.sh makes it).
-# P2_HOST_DEPS=homebrew or bundle forces one (P2_HOST_DEPS_URL: another copy). The Metal renderer's libd3d9metal
-# is built when Rust (https://rustup.rs) is installed, else taken prebuilt from
-# the same bundle. P2_NO_METAL=1 skips it: the game then uses OpenGL.
+# P2_HOST_DEPS=homebrew or bundle forces one (P2_HOST_DEPS_URL: another copy).
+# The Metal renderer's library (upstream mtld3d's libd3d9 on macOS, the fork's
+# libd3d9metal for the iPhone app and before macOS 26) is built when Rust
+# (https://rustup.rs; 1.100+ for upstream, 1.99+ for the fork) is installed;
+# the macOS one is otherwise taken prebuilt from the same bundle.
+# P2_NO_METAL=1 skips it: the game then uses OpenGL.
 #
 # usage: ./setup.sh [--game portal2|hl2|portal1|mel|all] [--ios] [--puzzle-maker]
 #        ./setup.sh [--ios] ["/path/to/Portal 2" ["/path/to/depot_661"]]
@@ -117,10 +120,17 @@ game_info() {  # game id -> TITLE APPID LINUX_DEPOT STEAMWORKS_* APP_NAME LOG_NA
     STEAMWORKS_URL="https://github.com/rlabrecque/Steamworks.NET/releases/download/$STEAMWORKS_VERSION/Steamworks.NET_$STEAMWORKS_VERSION.unitypackage"
 }
 STEAM_SUPPORT="$HOME/Library/Application Support/Steam"
-# Metal renderer: libd3d9metal, built from mtld3d's native host branch (zlib).
-MTLD3D_URL="https://github.com/kanapitsas/mtld3d.git"
-MTLD3D_REV="101f37d3d45c760e95e20176f758b9d309c23885"   # feat/native-host, pinned
-# Prebuilt host libraries and libd3d9metal (built from MTLD3D_REV); see
+# Metal renderer (mtld3d, zlib): on macOS, upstream's native libd3d9.dylib;
+# for the iPhone app (and on macOS older than upstream's floor), the fork's
+# libd3d9metal from its native host branch. The bridge runs either
+# (docs/d3d9-bridge.md, "Two library ABIs").
+MTLD3D_URL="https://github.com/athei/mtld3d.git"
+MTLD3D_REV="8efd34e7044f6bdeeffefac80fb1b215b3878b46"   # main, pinned
+MTLD3D_MIN_MACOS=26                                      # upstream's deployment target
+MTLD3D_FORK_URL="https://github.com/kanapitsas/mtld3d.git"
+MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"   # feat/native-host, pinned
+# Prebuilt host libraries and the Metal libraries (host-deps-1: the fork's
+# libd3d9metal only; from bundle 2, upstream's libd3d9 too); see
 # tools/build_host_deps.sh, whose BUNDLE_VERSION this matches.
 HOST_DEPS_NAME="p2-host-deps-1-macos-arm64"
 HOST_DEPS_URL="${P2_HOST_DEPS_URL:-https://github.com/kanapitsas/source-recomp/releases/download/host-deps-1/$HOST_DEPS_NAME.tar.xz}"
@@ -598,7 +608,15 @@ METAL_WANTED=1
 host_deps_complete() {
     local f
     for f in manifest.json etc/fonts/fonts.conf include/SDL2/SDL.h include/freetype2/ft2build.h \
-             lib/libSDL2.dylib lib/libSDL3.dylib lib/libfreetype.dylib lib/libfontconfig.dylib lib/libd3d9metal.dylib; do
+             lib/libSDL2.dylib lib/libSDL3.dylib lib/libfreetype.dylib lib/libfontconfig.dylib; do
+        [ -e "$HOST_DEPS/$f" ] || return 1
+    done
+    # The Metal libraries the manifest says the bundle holds: from bundle 2
+    # (mtld3d_fork_rev), upstream's libd3d9 and the fork's libd3d9metal;
+    # host-deps-1 (mtld3d_rev only), the fork's libd3d9metal.
+    for f in $(python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))
+print("lib/libd3d9metal.dylib", "lib/libd3d9.dylib" if m.get("mtld3d_fork_rev") else "")' \
+            "$HOST_DEPS/manifest.json" 2>/dev/null || echo "lib/manifest-unreadable"); do
         [ -e "$HOST_DEPS/$f" ] || return 1
     done
 }
@@ -630,60 +648,117 @@ if [ $HOST_LIBS_FROM = bundle ]; then
 else
     echo "host libraries: Homebrew ($BREW_PREFIX)"
 fi
-# The bundle's libd3d9metal, when built from the same mtld3d commit as ours.
+# Upstream's libd3d9 targets macOS 26; older systems keep the fork's library.
+MAC_UPSTREAM=1
+python3 -c 'import platform, sys; sys.exit(int(platform.mac_ver()[0].split(".")[0]) < int(sys.argv[1]))' "$MTLD3D_MIN_MACOS" \
+    || MAC_UPSTREAM=0
+# The bundle's Metal library, when built from one of our pinned commits:
+# upstream's libd3d9 (mtld3d_rev = MTLD3D_REV) on macOS 26 and newer, else the
+# fork's libd3d9metal (mtld3d_fork_rev, or in host-deps-1 mtld3d_rev, =
+# MTLD3D_FORK_REV). The bridge runs either.
 prebuilt_d3d9metal() {
+    local revs rev fork_rev
     fetch_host_deps || return 1
-    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("mtld3d_rev") != sys.argv[2])' \
-        "$HOST_DEPS/manifest.json" "$MTLD3D_REV" || return 1
-    D3D9METAL="$HOST_DEPS/lib/libd3d9metal.dylib"
+    revs=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("mtld3d_rev") or "-", m.get("mtld3d_fork_rev") or "-")' \
+        "$HOST_DEPS/manifest.json") || return 1
+    rev=${revs% *}; fork_rev=${revs#* }
+    if [ $MAC_UPSTREAM = 1 ] && [ "$rev" = "$MTLD3D_REV" ] && [ -f "$HOST_DEPS/lib/libd3d9.dylib" ]; then
+        D3D9METAL="$HOST_DEPS/lib/libd3d9.dylib"
+        echo "Metal renderer: prebuilt libd3d9 (upstream mtld3d ${rev:0:10})"
+    elif { [ "$fork_rev" = "$MTLD3D_FORK_REV" ] || [ "$rev" = "$MTLD3D_FORK_REV" ]; } \
+            && [ -f "$HOST_DEPS/lib/libd3d9metal.dylib" ]; then
+        D3D9METAL="$HOST_DEPS/lib/libd3d9metal.dylib"
+        echo "Metal renderer: prebuilt libd3d9metal (mtld3d fork ${MTLD3D_FORK_REV:0:10})"
+    else
+        return 1
+    fi
 }
 
-# --- Metal renderer: libd3d9metal (optional) -----------------------------
-# Built from a pinned commit of mtld3d's native host branch, or prebuilt from
-# the same commit without Rust. Any problem here only costs the Metal renderer:
-# the game then uses OpenGL.
+# --- Metal renderer (optional) --------------------------------------------
+# macOS: upstream's libd3d9.dylib, built from a pinned commit of mtld3d main
+# (the fork's libd3d9metal before macOS 26). iPhone (--ios): the fork's static
+# libd3d9metal.a. Without Rust, the macOS library comes prebuilt from the
+# host-library download. Any problem here only costs the Metal renderer: the
+# game then uses OpenGL.
 D3D9METAL=""
 D3D9METAL_IOS=""
-METAL_SRC="$DEPS/mtld3d-native"        # owned by setup.sh (marker file); never a checkout of yours
-fetch_mtld3d() {
-    if [ -e "$METAL_SRC" ] && [ ! -f "$METAL_SRC/.p2-setup" ]; then
-        warn "$METAL_SRC exists and was not made by setup.sh: leaving it alone"; return 1
+METAL_SRC="$DEPS/mtld3d"               # upstream; owned by setup.sh (marker file); never a checkout of yours
+METAL_FORK_SRC="$DEPS/mtld3d-native"   # the fork, likewise
+fetch_src() {  # dir url rev
+    local dir=$1 url=$2 rev=$3
+    if [ -e "$dir" ] && [ ! -f "$dir/.p2-setup" ]; then
+        warn "$dir exists and was not made by setup.sh: leaving it alone"; return 1
     fi
-    [ "$(git -C "$METAL_SRC" rev-parse HEAD 2>/dev/null)" = "$MTLD3D_REV" ] && return 0
-    mkdir -p "$METAL_SRC" && touch "$METAL_SRC/.p2-setup" && git -C "$METAL_SRC" init -q \
-        && git -C "$METAL_SRC" fetch -q --depth 1 "$MTLD3D_URL" "$MTLD3D_REV" \
-        && git -C "$METAL_SRC" checkout -q --force FETCH_HEAD
+    [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" = "$rev" ] && return 0
+    mkdir -p "$dir" && touch "$dir/.p2-setup" && git -C "$dir" init -q \
+        && git -C "$dir" fetch -q --depth 1 "$url" "$rev" \
+        && git -C "$dir" checkout -q --force FETCH_HEAD
 }
+# Upstream's `make native-d3d` with PROD=1: the production profile, NDEBUG for
+# the C and C++ of the build scripts, MTLD3D_NATIVE_D3D=1 for the native host,
+# and the install name @rpath/libd3d9.dylib. windows/ builds for Windows by
+# default, hence --target.
+build_upstream_d3d9() {
+    local target="$METAL_SRC/windows/target/native"
+    local out="$target/aarch64-apple-darwin/production/libd3d9.dylib"
+    (cd "$METAL_SRC/windows" && env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR="$target" \
+        CFLAGS="${CFLAGS:+$CFLAGS }-DNDEBUG" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-DNDEBUG" \
+        cargo rustc -q --profile production -p d3d9 --target aarch64-apple-darwin \
+        -- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib) && [ -f "$out" ] || return 1
+    D3D9METAL="$out"
+}
+# Rust needed for the macOS library: upstream needs 1.100, the fork 1.99.
+RUST_MAC=1.99; [ $MAC_UPSTREAM = 1 ] && RUST_MAC=1.100
 build_d3d9metal() {
     if ! command -v cargo >/dev/null 2>&1; then
-        if prebuilt_d3d9metal; then
-            echo "Metal renderer: prebuilt libd3d9metal (Rust not found)"
-        else
-            warn "Rust not found and no prebuilt libd3d9metal: the game will use OpenGL. For the
-  faster Metal renderer, install Rust (https://rustup.rs) and re-run ./setup.sh."
+        if ! prebuilt_d3d9metal; then
+            warn "Rust not found and no prebuilt Metal library: the game will use OpenGL. For the
+  faster Metal renderer, install Rust $RUST_MAC or newer (https://rustup.rs) and re-run ./setup.sh."
         fi
         [ $IOS = 1 ] && warn "the iPhone app needs Rust for Metal (https://rustup.rs): it will use OpenGL"
         return 0
     fi
-    step "Building libd3d9metal for the Metal renderer (a few minutes the first time)"
-    fetch_mtld3d || { warn "could not get mtld3d from $MTLD3D_URL: the game will use OpenGL"; return 0; }
-    local target="$METAL_SRC/native/target" out
-    out="$target/production/libd3d9metal.dylib"
-    if (cd "$METAL_SRC/native" && CARGO_TARGET_DIR="$target" cargo build -q --profile production) && [ -f "$out" ]; then
-        D3D9METAL="$out"
-    else
-        warn "libd3d9metal did not build (mtld3d needs Rust 1.99 or newer: rustup update): the game will use OpenGL"
-        return 0
-    fi
-    if [ $IOS = 1 ]; then
-        out="$target/aarch64-apple-ios/production/libd3d9metal.a"
-        if { ! command -v rustup >/dev/null 2>&1 || rustup target add aarch64-apple-ios >/dev/null 2>&1; } \
-            && (cd "$METAL_SRC/native" && CARGO_TARGET_DIR="$target" cargo build -q --profile production --target aarch64-apple-ios) \
-            && [ -f "$out" ]; then
-            D3D9METAL_IOS="$out"
-        else
-            warn "libd3d9metal for iOS did not build: the iPhone app will use OpenGL"
+    local mac_problem="" target out
+    if [ $MAC_UPSTREAM = 1 ]; then
+        step "Building libd3d9 (mtld3d) for the Metal renderer (a few minutes the first time)"
+        if ! fetch_src "$METAL_SRC" "$MTLD3D_URL" "$MTLD3D_REV"; then
+            mac_problem="could not get mtld3d from $MTLD3D_URL"
+        elif ! build_upstream_d3d9; then
+            mac_problem="libd3d9 did not build (mtld3d needs Rust 1.100 or newer: rustup update)"
         fi
+    fi
+    # The fork: the macOS library before macOS 26, and the iPhone app's.
+    if [ $MAC_UPSTREAM = 0 ] || [ $IOS = 1 ]; then
+        step "Building libd3d9metal (mtld3d fork) for the Metal renderer (a few minutes the first time)"
+        target="$METAL_FORK_SRC/native/target"
+        if ! fetch_src "$METAL_FORK_SRC" "$MTLD3D_FORK_URL" "$MTLD3D_FORK_REV"; then
+            [ $MAC_UPSTREAM = 0 ] && mac_problem="could not get the mtld3d fork from $MTLD3D_FORK_URL"
+            [ $IOS = 1 ] && warn "could not get the mtld3d fork from $MTLD3D_FORK_URL: the iPhone app will use OpenGL"
+        else
+            if [ $MAC_UPSTREAM = 0 ]; then
+                out="$target/production/libd3d9metal.dylib"
+                if (cd "$METAL_FORK_SRC/native" && CARGO_TARGET_DIR="$target" cargo build -q --profile production) && [ -f "$out" ]; then
+                    D3D9METAL="$out"
+                else
+                    mac_problem="libd3d9metal did not build (the mtld3d fork needs Rust 1.99 or newer: rustup update)"
+                fi
+            fi
+            if [ $IOS = 1 ]; then
+                out="$target/aarch64-apple-ios/production/libd3d9metal.a"
+                if { ! command -v rustup >/dev/null 2>&1 || rustup target add aarch64-apple-ios >/dev/null 2>&1; } \
+                    && (cd "$METAL_FORK_SRC/native" && CARGO_TARGET_DIR="$target" cargo build -q --profile production --target aarch64-apple-ios) \
+                    && [ -f "$out" ]; then
+                    D3D9METAL_IOS="$out"
+                else
+                    warn "libd3d9metal for iOS did not build (the mtld3d fork needs Rust 1.99 or newer: rustup update): the iPhone app will use OpenGL"
+                fi
+            fi
+        fi
+    fi
+    # No macOS library built: the bundle's still gives Metal.
+    if [ -n "$mac_problem" ]; then
+        if prebuilt_d3d9metal; then warn "$mac_problem: using the prebuilt library"
+        else warn "$mac_problem: the game will use OpenGL"; fi
     fi
 }
 METAL_OFF=0
@@ -865,9 +940,9 @@ if [ $IOS = 1 ] && [ ${#IOS_SELECTED[@]} -gt 0 ]; then
 fi
 
 D3D9METAL="${D3D9METAL:-$(config_get d3d9metal_dylib)}"
-if [ -n "$D3D9METAL" ]; then RENDERER="Metal (libd3d9metal); P2_RENDERER=opengl forces OpenGL"
+if [ -n "$D3D9METAL" ]; then RENDERER="Metal ($(basename "$D3D9METAL" .dylib)); P2_RENDERER=opengl forces OpenGL"
 elif [ $METAL_OFF = 1 ]; then RENDERER="OpenGL (P2_NO_METAL set)"
-else RENDERER="OpenGL (libd3d9metal unavailable: see the warning above)"; fi
+else RENDERER="OpenGL (Metal library unavailable: see the warning above)"; fi
 printf '\nDone:\n'
 for id in "${SELECTED[@]}"; do
     game_info "$id"
@@ -892,7 +967,7 @@ EOF
 if [ $IOS = 1 ] && [ ${#IOS_SELECTED[@]} -gt 0 ]; then
     # Same lookup as tools/build_ios.py: the library it linked, if any.
     METAL_IOS_LIB=$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])).get("d3d9metal_ios"); print(e.get("device") or "" if isinstance(e, dict) else "")' "$CONFIG")
-    if [ -n "$METAL_IOS_LIB" ]; then IOS_RENDERER="Metal (libd3d9metal)"
+    if [ -n "$METAL_IOS_LIB" ]; then IOS_RENDERER="Metal (libd3d9metal, mtld3d fork)"
     elif [ $METAL_OFF = 1 ]; then IOS_RENDERER="OpenGL (P2_NO_METAL set)"
     elif ! command -v cargo >/dev/null 2>&1; then IOS_RENDERER="OpenGL (install Rust from https://rustup.rs and re-run for Metal)"
     elif ! command -v rustup >/dev/null 2>&1; then IOS_RENDERER="OpenGL (Metal needs Rust from https://rustup.rs: Homebrew's rust has no iOS target)"

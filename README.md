@@ -154,7 +154,8 @@ Terminal instead of the installer, iPhone, and the details:
 5. Rendering has two paths. The default is Valve's `shaderapivk.so` talking
    to **mtld3d**, a native Direct3D 9 on Metal
    ([docs/d3d9-bridge.md](docs/d3d9-bridge.md)); mtld3d is the project, the
-   library it builds is `libd3d9metal`. The fallback is Valve's `togl`,
+   library it builds is `libd3d9` on Mac (upstream mtld3d) and `libd3d9metal`
+   on iPhone (a fork). The fallback is Valve's `togl`,
    translating Direct3D 9 to legacy OpenGL 2.1
    ([docs/gl-audit.md](docs/gl-audit.md)).
 6. On iPhone the OpenGL path goes through gl4es, with every shader rewritten
@@ -190,9 +191,10 @@ Terminal instead of the installer, iPhone, and the details:
     Steam, or use `download_depot 317400 317401` (about 8.6 GB) in the Steam
     console;
   - the Linux binaries: `download_depot 317400 317404` (about 90 MB).
-- Optional: Rust 1.99 or newer from [rustup](https://rustup.rs) builds the
-  Metal renderer from source instead of using the prebuilt one; the iPhone
-  app needs it for Metal (Homebrew's `rust` has no iOS target).
+- Optional: Rust from [rustup](https://rustup.rs) (1.100 or newer on macOS
+  26, else 1.99) builds the Metal renderer from source instead of using the
+  prebuilt one; the iPhone app needs it (1.99 or newer) for Metal
+  (Homebrew's `rust` has no iOS target).
 - For iPhone: Xcode with your Apple ID (a free account works),
   `brew install xcodegen cmake ninja`, an iPhone on iOS 17 or newer
   connected by cable with Developer Mode on, and about 12 GB free on it.
@@ -290,17 +292,25 @@ over the internet are not tested.
 
 ## Renderer: Metal or OpenGL
 
-The game renders with **Metal** when `libd3d9metal` is available, and with
-**OpenGL** otherwise. Metal measured about +50 % fps on a Mac and +20–25 % on
-an iPhone, and fixes the too-dark image of OpenGL on iPhone.
+The game renders with **Metal** when its Metal library is available, and
+with **OpenGL** otherwise. Metal (with the fork's library below) measured
+about +50 % fps on a Mac and +20–25 % on an iPhone, and fixes the too-dark
+image of OpenGL on iPhone.
 
-- If Rust is installed, `setup.sh` fetches and builds `libd3d9metal` (about a
-  minute) from a pinned commit of
-  [mtld3d's native host branch](https://github.com/kanapitsas/mtld3d/tree/feat/native-host).
-  Without Rust it uses the prebuilt library from the same commit (in the
-  host libraries download); if neither works, the game uses OpenGL. If the build fails,
-  a library built by an earlier run is kept as long as its file still
-  exists; otherwise OpenGL. `P2_NO_METAL=1 ./setup.sh` skips it.
+- Mac: if Rust is installed, `setup.sh` fetches and builds `libd3d9` (about a
+  minute) from a pinned commit of upstream
+  [mtld3d](https://github.com/athei/mtld3d). It needs macOS 26 or newer;
+  on older macOS, `setup.sh` builds the fork's `libd3d9metal` instead (see
+  iPhone). Without Rust, or if the build fails, it uses the prebuilt
+  library of the host libraries download when it comes from one of these
+  pinned commits (today's download holds only the fork's `libd3d9metal`;
+  later ones hold both); if neither works, the game uses OpenGL.
+  If the build fails, a library built by an earlier run is kept as long as
+  its file still exists; otherwise OpenGL. `P2_NO_METAL=1 ./setup.sh` skips
+  it.
+- iPhone: `setup.sh --ios` builds `libd3d9metal` from a pinned commit of
+  [a fork of mtld3d](https://github.com/kanapitsas/mtld3d/tree/feat/native-host)
+  (upstream has no iOS build); this needs Rust 1.99 or newer.
 - The end of `setup.sh` tells which renderer the Mac app and the iPhone app
   use. The iPhone library is built separately and can still fall back to
   OpenGL.
@@ -433,8 +443,8 @@ Details, manual setup and what differs from Portal 2:
 - **"Steam is not running"**: the engine exits (status 100) without a
   logged-in Steam client; the log shows `steam: the Steam client is not
   running`. Open Steam first (the app tries to start it).
-- **"Failed to create D3D9!"**: `-vulkan` was passed but `libd3d9metal` is
-  missing or failed to initialize. Drop `-vulkan` or set `P2_RENDERER=opengl`.
+- **"Failed to create D3D9!"**: `-vulkan` was passed but the Metal library
+  (`libd3d9` or `libd3d9metal`) is missing or failed to initialize. Drop `-vulkan` or set `P2_RENDERER=opengl`.
 - **No music or voices**: `setup.sh` warns when `bin/linux32/mssmp3.asi`,
   `mssvoice.asi` or `binkawin.asi` is missing from the game folder (Miles
   decodes the MP3 voice lines with them). They come with the Linux game data

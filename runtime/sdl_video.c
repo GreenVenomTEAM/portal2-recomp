@@ -646,6 +646,29 @@ void *rt_sdl_metal_layer(void *window, uint32_t *width, uint32_t *height) {
     return SDL_Metal_GetLayer(v->view);
 }
 
+// Bibliothèque Direct3D 9 amont (libd3d9 de mtld3d) : elle reçoit la vue
+// elle-même (NSView* sur macOS) et y ajoute sa sous-vue Metal. Même vue que
+// rt_sdl_metal_layer, créée sur le thread principal si besoin.
+void *rt_sdl_metal_view(void *window, uint32_t *width, uint32_t *height) {
+    SDL_Window *w = window;
+    MetalView *v = find_metal_view(w);
+    if (!v) v = create_metal_view(w);
+    if (!v) return NULL;
+    int dw = 0, dh = 0;
+    drawable_size(w, &dw, &dh);
+    if (width) *width = (uint32_t)dw;
+    if (height) *height = (uint32_t)dh;
+    return v->view;
+}
+void *rt_sdl_metal_view_window(void *view) {
+    pthread_mutex_lock(&lock);
+    MetalView *v = metal_views;
+    while (v && v->view != view) v = v->next;
+    SDL_Window *w = v ? v->window : NULL;
+    pthread_mutex_unlock(&lock);
+    return w;
+}
+
 unsigned rt_sdl_game_modes(uint32_t (*modes)[3], unsigned capacity) {
     int temporary = 0;
     if (!SDL_WasInit(SDL_INIT_VIDEO)) {

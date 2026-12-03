@@ -27,7 +27,14 @@ Argument kinds (one stack word each; d3d9 has no 64-bit argument):
                      address of the pixels, handed over as a host pointer; the
                      method must have Width, Height and Format scalars, which
                      size the pixel validation (d3d9_user_memory_check)
-  params, params_out D3DPRESENT_PARAMETERS (56 bytes i386, 64 arm64) in/out, out
+  params, params_out D3DPRESENT_PARAMETERS (56 bytes i386, 64 arm64) in/out, out;
+                     the fullscreen state the guest asked for is kept per
+                     object: the returned interface (pp) if the method has
+                     one, else self; published once that interface's proxy
+                     is settled
+  fsmode             D3DDISPLAYMODEEX * of CreateDeviceEx/ResetEx (24 bytes),
+                     after the params: NULL when the bridge turned that
+                     fullscreen request into a windowed one (upstream ABI)
   adapterid          D3DADAPTER_IDENTIFIER9 out (1100 / 1104)
   creation           D3DDEVICE_CREATION_PARAMETERS out (16 / 24)
   lockptr            void ** of Lock: host pointer -> guest address
@@ -37,11 +44,14 @@ Argument kinds (one stack word each; d3d9 has no 64-bit argument):
   rgndata            RGNDATA *
 
 A null guest pointer becomes NULL on the host whatever the kind: validation of
-mandatory arguments stays the host implementation's.
+mandatory arguments stays the host implementation's. Every host call goes
+through D3D9_HOST (d3d9_bridge.h): with the upstream library the guest lock is
+released for the duration of the call.
 
 EXPR is a C expression over the other scalar parameters (by name); D(p) reads
 the guest DWORD pointed to by pointer parameter p (0 if NULL). Method suffixes:
-!manual (written in runtime/d3d9.c as d3d9_manual_<Interface>_<Method>),
+!manual (written in runtime/d3d9.c, or runtime/d3d9_lock.c for Lock/Unlock, as
+d3d9_manual_<Interface>_<Method>),
 !stub (E_NOTIMPL or 0, logged once).
 
     python3 tools/gen_d3d9.py            # writes runtime/d3d9_generated.{c,h}
@@ -224,39 +234,39 @@ interface IDirect3DBaseTexture9 : IDirect3DResource9 abstract {580CA87E-1D3C-4D5
 interface IDirect3DTexture9 : IDirect3DBaseTexture9 {85C31227-3DE5-4F00-9B3A-F11AC38C18B5}
     HRESULT GetLevelDesc(u Level, out:32 pDesc)
     HRESULT GetSurfaceLevel(u Level, child:IDirect3DSurface9 ppSurfaceLevel)
-    HRESULT LockRect(u Level, lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect(u Level)
+    HRESULT LockRect(u Level, lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect(u Level) !manual
     HRESULT AddDirtyRect(in:16 pDirtyRect)
 
 interface IDirect3DVolumeTexture9 : IDirect3DBaseTexture9 {2518526C-E789-4111-A7B9-47EF328D13E6}
     HRESULT GetLevelDesc(u Level, out:28 pDesc)
     HRESULT GetVolumeLevel(u Level, child:IDirect3DVolume9 ppVolumeLevel)
-    HRESULT LockBox(u Level, lockbox pLockedVolume, in:24 pBox, u Flags)
-    HRESULT UnlockBox(u Level)
+    HRESULT LockBox(u Level, lockbox pLockedVolume, in:24 pBox, u Flags) !manual
+    HRESULT UnlockBox(u Level) !manual
     HRESULT AddDirtyBox(in:24 pDirtyBox)
 
 interface IDirect3DCubeTexture9 : IDirect3DBaseTexture9 {FFF32F81-D953-473A-9223-93D652ABA93F}
     HRESULT GetLevelDesc(u Level, out:32 pDesc)
     HRESULT GetCubeMapSurface(u FaceType, u Level, child:IDirect3DSurface9 ppCubeMapSurface)
-    HRESULT LockRect(u FaceType, u Level, lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect(u FaceType, u Level)
+    HRESULT LockRect(u FaceType, u Level, lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect(u FaceType, u Level) !manual
     HRESULT AddDirtyRect(u FaceType, in:16 pDirtyRect)
 
 interface IDirect3DVertexBuffer9 : IDirect3DResource9 {B64BB1B5-FD70-4DF6-BF91-19D0A12455E3}
-    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags)
-    HRESULT Unlock()
+    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags) !manual
+    HRESULT Unlock() !manual
     HRESULT GetDesc(out:24 pDesc)
 
 interface IDirect3DIndexBuffer9 : IDirect3DResource9 {7C9DD65E-D3F7-4529-ACEE-785830ACDE35}
-    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags)
-    HRESULT Unlock()
+    HRESULT Lock(u OffsetToLock, u SizeToLock, lockptr ppbData, u Flags) !manual
+    HRESULT Unlock() !manual
     HRESULT GetDesc(out:20 pDesc)
 
 interface IDirect3DSurface9 : IDirect3DResource9 {0CFBAF3A-9FF6-429A-99B3-A2796AF8B89B}
     HRESULT GetContainer(in:16 riid, u ppContainer) !manual
     HRESULT GetDesc(out:32 pDesc)
-    HRESULT LockRect(lockrect pLockedRect, in:16 pRect, u Flags)
-    HRESULT UnlockRect()
+    HRESULT LockRect(lockrect pLockedRect, in:16 pRect, u Flags) !manual
+    HRESULT UnlockRect() !manual
     HRESULT GetDC(u phdc) !stub
     HRESULT ReleaseDC(u hdc) !stub
 
@@ -267,8 +277,8 @@ interface IDirect3DVolume9 : IUnknown {24F416E6-1F67-4AA7-B88E-D33F6F3128A1}
     HRESULT FreePrivateData(in:16 refguid)
     HRESULT GetContainer(in:16 riid, u ppContainer) !manual
     HRESULT GetDesc(out:28 pDesc)
-    HRESULT LockBox(lockbox pLockedVolume, in:24 pBox, u Flags)
-    HRESULT UnlockBox()
+    HRESULT LockBox(lockbox pLockedVolume, in:24 pBox, u Flags) !manual
+    HRESULT UnlockBox() !manual
 
 interface IDirect3DVertexDeclaration9 : IUnknown {DD13C59C-36FA-4098-A8FB-C7ED39DC8546}
     HRESULT GetDevice(pp:IDirect3DDevice9 ppDevice)
@@ -298,7 +308,7 @@ interface IDirect3D9Ex : IDirect3D9 {02177241-69FC-400C-8FF1-93A44DF6861D}
     UINT GetAdapterModeCountEx(u Adapter, in:12 pFilter)
     HRESULT EnumAdapterModesEx(u Adapter, in:12 pFilter, u Mode, out:24 pMode)
     HRESULT GetAdapterDisplayModeEx(u Adapter, out:24 pMode, out:4 pRotation)
-    HRESULT CreateDeviceEx(u Adapter, u DeviceType, hwnd hFocusWindow, u BehaviorFlags, params pPresentationParameters, in:24 pFullscreenDisplayMode, pp:IDirect3DDevice9Ex ppReturnedDeviceInterface)
+    HRESULT CreateDeviceEx(u Adapter, u DeviceType, hwnd hFocusWindow, u BehaviorFlags, params pPresentationParameters, fsmode pFullscreenDisplayMode, pp:IDirect3DDevice9Ex ppReturnedDeviceInterface)
     HRESULT GetAdapterLUID(u Adapter, out:8 pLUID)
 
 interface IDirect3DDevice9Ex : IDirect3DDevice9 {B18B10CE-2649-405A-870F-95F777D4313A}
@@ -315,7 +325,7 @@ interface IDirect3DDevice9Ex : IDirect3DDevice9 {B18B10CE-2649-405A-870F-95F777D
     HRESULT CreateRenderTargetEx(u Width, u Height, u Format, u MultiSample, u MultisampleQuality, u Lockable, pp:IDirect3DSurface9 ppSurface, shared pSharedHandle, u Usage)
     HRESULT CreateOffscreenPlainSurfaceEx(u Width, u Height, u Format, u Pool, pp:IDirect3DSurface9 ppSurface, shared:(Pool == 2) pSharedHandle, u Usage)
     HRESULT CreateDepthStencilSurfaceEx(u Width, u Height, u Format, u MultiSample, u MultisampleQuality, u Discard, pp:IDirect3DSurface9 ppSurface, shared pSharedHandle, u Usage)
-    HRESULT ResetEx(params pPresentationParameters, in:24 pFullscreenDisplayMode)
+    HRESULT ResetEx(params pPresentationParameters, fsmode pFullscreenDisplayMode)
     HRESULT GetDisplayModeEx(u iSwapChain, out:24 pMode, out:4 pRotation)
 
 interface IDirect3DSwapChain9Ex : IDirect3DSwapChain9 {91886CAF-1C3D-4D2E-A0AB-3E4C7D8D3303}
@@ -326,7 +336,7 @@ interface IDirect3DSwapChain9Ex : IDirect3DSwapChain9 {91886CAF-1C3D-4D2E-A0AB-3
 
 RETURNS = {'HRESULT': 'int32_t', 'ULONG': 'uint32_t', 'UINT': 'uint32_t', 'DWORD': 'uint32_t',
            'BOOL': 'uint32_t', 'void': 'void', 'float': 'float', 'HMONITOR': 'void *'}
-SIMPLE = {'hwnd', 'shared', 'params', 'params_out', 'adapterid', 'creation', 'lockptr', 'lockrect',
+SIMPLE = {'hwnd', 'shared', 'params', 'params_out', 'fsmode', 'adapterid', 'creation', 'lockptr', 'lockrect',
           'lockbox', 'shader', 'decl', 'rgndata'}
 
 
@@ -470,7 +480,7 @@ def thunk(interfaces, method):
             lines.append(f'    uint32_t a_{p.name} = R32(a + {4 * i});')
         else:
             lines.append(f'    uint32_t g_{p.name} = R32(a + {4 * i});')
-    after, call_args, types = [], [], []
+    after, late, call_args, types = [], [], [], []
     for p in method.params:       # scalaires d'abord : les tailles les citent
         if p.kind == 'i':
             lines.append(f'    int32_t a_{p.name} = (int32_t)g_{p.name};')
@@ -506,8 +516,15 @@ def thunk(interfaces, method):
                     raise SystemExit(f'{method.full} : shared:EXPR sans Width/Height/Format pour valider les pixels')
                 lines.append(f'    d3d9_user_memory_check(c, a_{n}, a_Width, a_Height, a_Format);')
         elif p.kind in ('params', 'params_out'):
+            owner = next((f'h_{q.name}' for q in method.params if q.kind == 'pp'), 'self')
             lines.append(f'    D3d9HostParams h_{n}; void *a_{n} = d3d9_params_in(c, g_{n}, &h_{n}, {int(p.kind == "params")});')
-            after.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n});')
+            # Après le mandataire rendu (d3d9_iface_out attend la fin d'un dernier
+            # Release à la même adresse, dont le retrait effacerait l'état publié).
+            late.append(f'    if (hr >= 0) d3d9_params_out(c, g_{n}, &h_{n}, {owner});')
+        elif p.kind == 'fsmode':
+            if not any(q.kind == 'params' for q in method.params[:method.params.index(p)]):
+                raise SystemExit(f'{method.full} : fsmode sans params avant lui')
+            lines.append(f'    void *a_{n} = d3d9_fullscreen_mode_in(c, g_{n});')
         elif p.kind == 'adapterid':
             lines.append(f'    D3d9HostAdapterId h_{n}; void *a_{n} = d3d9_adapter_id_in(c, g_{n}, &h_{n});')
             after.append(f'    if (hr >= 0) d3d9_adapter_id_out(c, g_{n}, &h_{n});')
@@ -526,25 +543,27 @@ def thunk(interfaces, method):
         call_args.append(f'a_{n}')
         types.append('void **' if p.kind in ('pp', 'child', 'owned', 'lockptr') else
                      'const void *' if p.kind in ('shader', 'decl', 'rgndata') else ctype(p))
+    after += late
     rtype = RETURNS[method.ret]
     signature = f'{rtype} (*)({", ".join(["void *"] + types)})'
     call = f'(({signature})D3D9_VTBL(self)[{method.slot}])({", ".join(["self"] + call_args)})'
+    host_call = f'D3D9_HOST({call})'   # verrou invité relâché pendant l'appel (ABI amont)
     if after and method.ret != 'HRESULT':
         raise SystemExit(f'{method.full} : sorties traduites sans HRESULT')
     uses_c = any(not p.scalar for p in method.params)   # traduction d'un pointeur
     if rtype == 'void':
-        lines.append(f'    {call};')
+        lines.append(f'    D3D9_HOST_VOID({call});')
         unused = ([] if uses_c else ['(void)c;']) + ([] if method.params else ['(void)a;'])
         if unused:
             lines.append('    ' + ' '.join(unused))
     elif method.ret == 'HRESULT':
-        lines.append(f'    int32_t hr = {call};')
+        lines.append(f'    int32_t hr = {host_call};')
         lines += after
         lines.append('    c->eax = (uint32_t)hr;')
     elif rtype == 'float':
-        lines.append(f'    rt_return_st0(c, {call});')
+        lines.append(f'    rt_return_st0(c, {host_call});')
     else:
-        lines.append(f'    c->eax = {call};')
+        lines.append(f'    c->eax = {host_call};')
     if not method.params and rtype != 'void':
         lines.append('    (void)a;')
     lines.append('}')

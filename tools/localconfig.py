@@ -11,6 +11,11 @@ game_config(config, name) is the merged view a tool works with. An older
 Half-Life 2 checkout ("game": "hl2" with its keys at the top level) is read as
 if its keys were in games.hl2 (migrate()).
 
+d3d9metal_dylib is the macOS Metal library, either ABI (setup.sh: upstream
+mtld3d's libd3d9.dylib, the fork's libd3d9metal.dylib before macOS 26 or from
+the host-deps-1 bundle); d3d9metal_ios holds the fork's static libraries for
+the iPhone app.
+
 Keeps the single default for the saves folder (user_dir), the one the app
 made by tools/make_app.py uses; the other tools derive their copies from it.
 Each game has its own folder (games.py app_name); Portal 2's is unchanged.

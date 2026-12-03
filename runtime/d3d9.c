@@ -6,14 +6,18 @@
 //   seuls imports graphiques de shaderapivk.so : ils chargent la bibliothèque
 //   (P2_D3D9METAL, sinon Frameworks/ de l'app, sinon à côté de l'exécutable)
 //   et rendent le mandataire invité de l'IDirect3D9 / IDirect3D9Ex hôte.
+// - Deux ABI de bibliothèque, reconnues à leurs exports : la branche
+//   (libd3d9metal, d3d9metal_init + table D3D9MetalHost) et l'amont (libd3d9
+//   de mtld3d, Direct3DCreate9/Direct3DCreate9Ex seuls : HWND = NSView*,
+//   réglages par MTLD3D_CONFIG, verrou invité relâché autour de chaque appel,
+//   pointeurs de Lock hors de l'espace invité aliasés par d3d9_lock.c).
 // - Appels COM invités (cdecl, this en premier, l'appelant dépile) : chaque
 //   emplacement de vtable invitée est une adresse dynamique dont la route mène
 //   à d3d9_call puis au thunk généré (tools/gen_d3d9.py).
 // - Mandataires : voir d3d9_bridge.h. Table objet hôte → mandataire en
 //   adressage ouvert, sous le verrou invité.
-// - Lock : l'hôte doit rendre de la mémoire obtenue par alloc_app (projetée
-//   dans l'espace invité par rt_mmap) ; un pointeur hors de l'espace invité
-//   arrête le jeu avec un message explicite.
+// - Lock : voir d3d9_lock.c (branche : mémoire alloc_app rendue telle quelle ;
+//   amont : pages hôtes aliasées dans l'espace invité).
 // - Attentes hôtes (blocking_begin/end) : verrou invité relâché puis repris.
 //
 // SHIMS: Direct3DCreate9 Direct3DCreate9Ex
@@ -25,6 +29,7 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +73,20 @@ static d3d9metal_init_fn test_init;
 static d3d9metal_create_fn library_create, test_create;
 static d3d9_create_ex_fn library_create_ex, test_create_ex;
 static int library_state;   // 0 : à charger, 1 : prête, -1 : absente ou refusée
+static int library_abi, test_abi;   // RT_D3D9_ABI_*
 static char library_path[PATH_MAX];
+int rt_d3d9_unlocked_calls;   // ABI amont : verrou invité relâché autour des appels (D3D9_HOST)
+int rt_d3d9_abi(void) { return library_state > 0 ? library_abi : RT_D3D9_ABI_NONE; }
+
+// ABI d'une bibliothèque d'après ses exports : d3d9metal_init désigne la
+// branche (même si elle exportait aussi Direct3DCreate9), Direct3DCreate9
+// sans d3d9metal_init l'amont.
+int rt_d3d9_detect_abi(void *handle, void *(*symbol)(void *handle, const char *name)) {
+    if (!handle) return RT_D3D9_ABI_NONE;
+    if (symbol(handle, "d3d9metal_init")) return RT_D3D9_ABI_FORK;
+    if (symbol(handle, "Direct3DCreate9")) return RT_D3D9_ABI_UPSTREAM;
+    return RT_D3D9_ABI_NONE;
+}
 
 #ifdef RT_D3D9METAL_STATIC
 // Bibliothèque liée statiquement (app iOS : pas de dlopen d'une dylib hors de
@@ -77,7 +95,9 @@ int d3d9metal_init(const D3D9MetalHost *host);
 void *d3d9metal_Direct3DCreate9(unsigned sdk_version);
 int32_t Direct3DCreate9Ex(unsigned sdk_version, void **out);
 #else
-// Ordre : P2_D3D9METAL, ../Frameworks (app macOS), Frameworks (app iOS), dossier de l'exécutable.
+// Ordre : P2_D3D9METAL, ../Frameworks (app macOS), Frameworks (app iOS),
+// dossier de l'exécutable ; libd3d9metal.dylib (branche) dans ces trois
+// dossiers d'abord, puis libd3d9.dylib (amont) dans les mêmes.
 static void *open_library(char *path, size_t size) {
     const char *env = getenv("P2_D3D9METAL");
     if (env && *env) {
@@ -89,7 +109,8 @@ static void *open_library(char *path, size_t size) {
     const char *dir = rt_executable_dir();
     if (!dir) return NULL;
     static const char *const candidates[] = {"%s/../Frameworks/libd3d9metal.dylib", "%s/Frameworks/libd3d9metal.dylib",
-                                             "%s/libd3d9metal.dylib"};
+                                             "%s/libd3d9metal.dylib", "%s/../Frameworks/libd3d9.dylib",
+                                             "%s/Frameworks/libd3d9.dylib", "%s/libd3d9.dylib"};
     for (size_t i = 0; i < sizeof(candidates) / sizeof(*candidates); ++i) {
         snprintf(path, size, candidates[i], dir);
         struct stat info;
@@ -98,15 +119,23 @@ static void *open_library(char *path, size_t size) {
         if (handle) return handle;
         fprintf(stderr, "d3d9: dlopen %s: %s\n", path, dlerror());
     }
-    snprintf(path, size, "libd3d9metal.dylib (P2_D3D9METAL, Frameworks/ or next to the executable)");
+    snprintf(path, size, "libd3d9metal.dylib or libd3d9.dylib (P2_D3D9METAL, Frameworks/ or next to the executable)");
     return NULL;
 }
 #endif
 
 void rt_d3d9_set_library(d3d9metal_init_fn init, d3d9metal_create_fn create) {
     pthread_mutex_lock(&library_lock);
-    test_init = init; test_create = create;
+    test_init = init; test_create = create; test_abi = init ? RT_D3D9_ABI_FORK : RT_D3D9_ABI_NONE;
     library_create = NULL; library_create_ex = NULL; library_state = 0;
+    library_abi = RT_D3D9_ABI_NONE; rt_d3d9_unlocked_calls = 0;
+    pthread_mutex_unlock(&library_lock);
+}
+void rt_d3d9_set_upstream_library(d3d9metal_create_fn create) {
+    pthread_mutex_lock(&library_lock);
+    test_init = NULL; test_create = create; test_abi = create ? RT_D3D9_ABI_UPSTREAM : RT_D3D9_ABI_NONE;
+    library_create = NULL; library_create_ex = NULL; library_state = 0;
+    library_abi = RT_D3D9_ABI_NONE; rt_d3d9_unlocked_calls = 0;
     pthread_mutex_unlock(&library_lock);
 }
 void rt_d3d9_set_library_ex(d3d9_create_ex_fn create_ex) {
@@ -119,6 +148,28 @@ void rt_d3d9_set_library_ex(d3d9_create_ex_fn create_ex) {
 // ---------------------------------------------------------------- services rendus à l'hôte
 static void *(*test_layer)(void *hwnd, uint32_t *width, uint32_t *height);
 void rt_d3d9_set_test_layer(void *(*layer)(void *hwnd, uint32_t *width, uint32_t *height)) { test_layer = layer; }
+
+// ABI amont : le HWND hôte est la NSView de la fenêtre SDL (SDL_MetalView,
+// créée sur le thread principal avec la fenêtre), et non la fenêtre ; la
+// bibliothèque y ajoute sa propre sous-vue Metal. Les tests remplacent la
+// correspondance (vue hors écran, sans fenêtre).
+static void *(*test_view)(void *window), *(*test_view_window)(void *view);
+void rt_d3d9_set_test_view(void *(*view)(void *window), void *(*window)(void *view)) {
+    test_view = view; test_view_window = window;
+}
+static void *host_hwnd(void *window) {          // SDL_Window* → HWND remis à la bibliothèque
+    if (!window || library_abi != RT_D3D9_ABI_UPSTREAM) return window;
+    void *view = test_view ? test_view(window) : rt_sdl_metal_view(window, NULL, NULL);
+    if (!view) {
+        static int logged;
+        if (!logged) { logged = 1; fprintf(stderr, "d3d9: SDL window %p has no Metal view, HWND passed as NULL\n", window); }
+    }
+    return view;
+}
+static void *window_of_hwnd(void *hwnd) {       // HWND rendu par la bibliothèque → SDL_Window*
+    if (!hwnd || library_abi != RT_D3D9_ABI_UPSTREAM) return hwnd;
+    return test_view_window ? test_view_window(hwnd) : rt_sdl_metal_view_window(hwnd);
+}
 
 static void *host_metal_layer(void *user, void *hwnd, uint32_t *width, uint32_t *height) {
     (void)user;
@@ -182,13 +233,13 @@ static void host_blocking_end(void *user) {
     rt_guest_resume(blocking_depth < BLOCKING_DEPTH ? blocking_saved[blocking_depth] : 0);
 }
 
-static uint16_t env_id(const char *name, uint16_t fallback) {
-    const char *value = getenv(name);
+static uint16_t parse_id(const char *value, uint16_t fallback) {
     if (!value || !*value) return fallback;
     char *end;
     unsigned long parsed = strtoul(value, &end, 16);
     return *end || parsed > 0xffff ? fallback : (uint16_t)parsed;
 }
+static uint16_t env_id(const char *name, uint16_t fallback) { return parse_id(getenv(name), fallback); }
 
 // Disposition arm64 de la table hôte, la même que dans mtld3d (native/include/d3d9metal.h).
 _Static_assert(OFF(D3D9MetalHost, metal_layer) == 16 && OFF(D3D9MetalHost, vendor_id) == 56 &&
@@ -211,16 +262,57 @@ const D3D9MetalHost *rt_d3d9_host(void) { return &host; }
 // l'emporte (la dernière gagne).
 const char rt_d3d9_memory_defaults[] =
     "memory.pageboxPoolCapMB=64;memory.vbibRetentionCapMB=192;memory.vramBudgetMB=1024";
-static void set_memory_defaults(void) {
+static void prepend_config(const char *defaults) {
     const char *given = getenv("MTLD3D_CONFIG");
-    if (given && !strncmp(given, rt_d3d9_memory_defaults, sizeof(rt_d3d9_memory_defaults) - 1)) return;   // déjà posés
-    if (!given || !*given) { setenv("MTLD3D_CONFIG", rt_d3d9_memory_defaults, 1); return; }
-    size_t size = sizeof(rt_d3d9_memory_defaults) + 1 + strlen(given);
+    size_t length = strlen(defaults);
+    if (given && !strncmp(given, defaults, length) && (!given[length] || given[length] == ';')) return;   // déjà posés
+    if (!given || !*given) { setenv("MTLD3D_CONFIG", defaults, 1); return; }
+    size_t size = length + 2 + strlen(given);
     char *joined = malloc(size);
     if (!joined) return;
-    snprintf(joined, size, "%s;%s", rt_d3d9_memory_defaults, given);
+    snprintf(joined, size, "%s;%s", defaults, given);
     setenv("MTLD3D_CONFIG", joined, 1);
     free(joined);
+}
+static void set_memory_defaults(void) { prepend_config(rt_d3d9_memory_defaults); }
+
+// Dossier dans un paquet .app (un composant de chemin finit par « .app »).
+static int inside_app_bundle(const char *dir) {
+    for (const char *p = dir ? strstr(dir, ".app") : NULL; p; p = strstr(p + 1, ".app"))
+        if (p[4] == '/' || !p[4]) return 1;
+    return 0;
+}
+
+// Clés posées devant MTLD3D_CONFIG pour la bibliothèque amont, qui n'a pas de
+// table hôte : tout passe par cette chaîne (ou mtld3d.conf à côté de
+// l'exécutable, plus faible). Une clé que l'utilisateur donne dans
+// MTLD3D_CONFIG vient après et l'emporte (la dernière gagne).
+// - Plafonds mémoire : ceux de la branche (rt_d3d9_memory_defaults).
+// - adapter.spoof : l'équivalent de vendor_id. NVIDIA par défaut (issue #20 :
+//   avec un fabricant inconnu, shaderapivk coupe les textures de profondeur
+//   des ombres). L'amont ne sait annoncer que none, nvidia ou amd :
+//   P2_D3D9_VENDOR_ID 10de → nvidia, 1002 → amd, toute autre valeur → none
+//   (identité réelle, Apple) ; P2_D3D9_DEVICE_ID n'a pas d'équivalent.
+// - log.dir : par défaut, mtld3d-logs à côté de l'exécutable, qui peut être
+//   dans un paquet .app signé ; ici <user_root>/d3d9metal-logs.
+// - shaderCache.enable=false si l'exécutable est dans un paquet .app : le
+//   cache (mtld3d_shaders.bin) s'écrit à côté de l'exécutable, sans clé pour
+//   le déplacer, donc dans le paquet signé. Ailleurs (build/), il reste actif.
+// Rend RT_D3D9_CONFIG_CACHE_OFF si le cache est coupé.
+int rt_d3d9_upstream_defaults(char *out, size_t size, const char *vendor, const char *user_root, const char *exe_dir) {
+    uint16_t id = parse_id(vendor, 0x10de);
+    const char *spoof = id == 0x10de ? "nvidia" : id == 0x1002 ? "amd" : "none";
+    int flags = 0;
+    size_t used = (size_t)snprintf(out, size, "%s;adapter.spoof=%s", rt_d3d9_memory_defaults, spoof);
+    // Un chemin contenant « ; » couperait la chaîne : clé omise.
+    if (user_root && *user_root && !strchr(user_root, ';') && used < size)
+        used += (size_t)snprintf(out + used, size - used, ";log.dir=%s/d3d9metal-logs", user_root);
+    if (inside_app_bundle(exe_dir) && used < size) {
+        used += (size_t)snprintf(out + used, size - used, ";shaderCache.enable=false");
+        flags |= RT_D3D9_CONFIG_CACHE_OFF;
+    }
+    if (used >= size) { snprintf(out, size, "%s", rt_d3d9_memory_defaults); flags = 0; }   // tronqué : le minimum
+    return flags;
 }
 
 static void fill_host(void) {
@@ -250,27 +342,54 @@ static void fill_host(void) {
 // Charge et initialise la bibliothèque une fois (d3d9metal_init n'accepte
 // qu'une table par processus : une seconde initialisation par la même
 // fonction, après rt_d3d9_set_library dans les tests, garde la première).
+// Bibliothèque amont : ni d3d9metal_init ni table hôte, réglages posés dans
+// MTLD3D_CONFIG avant le premier Direct3DCreate9 (qui les lit).
+static void configure_upstream(void) {
+    char defaults[PATH_MAX + 256];
+    int flags = rt_d3d9_upstream_defaults(defaults, sizeof(defaults), getenv("P2_D3D9_VENDOR_ID"), rt_user_root(),
+                                          rt_executable_dir());
+    if (flags & RT_D3D9_CONFIG_CACHE_OFF)
+        fprintf(stderr, "d3d9: shader cache off (shaderCache.enable=false): libd3d9 writes it next to the executable, "
+                        "inside the signed app bundle\n");
+    prepend_config(defaults);
+}
+
 static int load_library(void) {
     static d3d9metal_init_fn initialized;
     pthread_mutex_lock(&library_lock);
     if (!library_state) {
         library_state = -1;
+        library_abi = test_abi; rt_d3d9_unlocked_calls = 0;
         d3d9metal_init_fn init = test_init;
         d3d9metal_create_fn create = test_create;
         d3d9_create_ex_fn create_ex = test_create_ex;
-        if (!init) {
+        if (!test_abi) {
 #ifdef RT_D3D9METAL_STATIC
             init = d3d9metal_init; create = d3d9metal_Direct3DCreate9; create_ex = Direct3DCreate9Ex;
+            library_abi = RT_D3D9_ABI_FORK;
             snprintf(library_path, sizeof(library_path), "libd3d9metal (linked in)");
 #else
             void *handle = open_library(library_path, sizeof(library_path));
-            init = handle ? (d3d9metal_init_fn)dlsym(handle, "d3d9metal_init") : NULL;
-            create = handle ? (d3d9metal_create_fn)dlsym(handle, "d3d9metal_Direct3DCreate9") : NULL;
+            library_abi = rt_d3d9_detect_abi(handle, dlsym);
+            if (library_abi == RT_D3D9_ABI_UPSTREAM) {
+                create = (d3d9metal_create_fn)dlsym(handle, "Direct3DCreate9");
+            } else {
+                init = handle ? (d3d9metal_init_fn)dlsym(handle, "d3d9metal_init") : NULL;
+                create = handle ? (d3d9metal_create_fn)dlsym(handle, "d3d9metal_Direct3DCreate9") : NULL;
+            }
             create_ex = handle ? (d3d9_create_ex_fn)dlsym(handle, "Direct3DCreate9Ex") : NULL;
-            if (!init || !create) fprintf(stderr, "d3d9: %s: %s\n", library_path, handle ? "d3d9metal_* exports missing" : "not loaded");
+            if (library_abi != RT_D3D9_ABI_UPSTREAM && (!init || !create))
+                fprintf(stderr, "d3d9: %s: %s\n", library_path,
+                        handle ? "neither d3d9metal_init (fork) nor Direct3DCreate9 (upstream) exported" : "not loaded");
 #endif
         } else snprintf(library_path, sizeof(library_path), "(test library)");
-        if (init && create) {
+        if (library_abi == RT_D3D9_ABI_UPSTREAM && create) {
+            configure_upstream();
+            library_create = create; library_create_ex = create_ex; library_state = 1;
+            rt_d3d9_unlocked_calls = 1;
+            fprintf(stderr, "d3d9: %s ready (upstream ABI: HWND is the NSView, guest lock released around calls, "
+                            "Lock memory aliased; MTLD3D_CONFIG=%s)\n", library_path, getenv("MTLD3D_CONFIG"));
+        } else if (init && create) {
             int status = 0;
             if (init != initialized) {
                 fill_host();
@@ -280,7 +399,7 @@ static int load_library(void) {
             else {
                 if (!test_init) initialized = init;
                 library_create = create; library_create_ex = create_ex; library_state = 1;
-                fprintf(stderr, "d3d9: %s ready (vendor %04x device %04x, %u display modes, cache %s)\n", library_path,
+                fprintf(stderr, "d3d9: %s ready (fork ABI, vendor %04x device %04x, %u display modes, cache %s)\n", library_path,
                         host.vendor_id, host.device_id, host.mode_count, host.cache_dir ? host.cache_dir : "none");
             }
         }
@@ -331,6 +450,7 @@ typedef struct {
     const void *host, *parent, *identity;
     uint32_t proxy, children, canon;
     uint8_t shared;
+    uint8_t releasing;   // ABI amont : Release en cours sur un autre thread, verrou invité relâché
 } Entry;
 #define TOMBSTONE ((const void *)1)
 static Entry *entries;
@@ -348,6 +468,11 @@ static Entry *find(const void *host) {
         if (entries[i].host == host) return &entries[i];
         if (!entries[i].host) return NULL;
     }
+}
+// Conteneur d'un objet ponté (niveau de texture, face de cube), sous le verrou invité.
+const void *d3d9_parent_of(const void *host) {
+    const Entry *e = host ? find(host) : NULL;
+    return e ? e->parent : NULL;
 }
 // Agrandit, ou réorganise à taille égale quand ce sont surtout des pierres
 // tombales qui remplissent la table (création et libération en boucle).
@@ -419,7 +544,7 @@ static unsigned concrete(CPU *c, void *host, unsigned iface) {
     if (!rt_d3d9_interfaces[iface].abstract) return iface;
     if (iface != D3D9_IDirect3DBaseTexture9 && iface != D3D9_IDirect3DResource9)
         rt_trapf(c, "D3D9 bridge: cannot tell the concrete type of a %s", rt_d3d9_interfaces[iface].name);
-    uint32_t type = ((uint32_t (*)(void *))D3D9_VTBL(host)[D3D9_SLOT_IDirect3DResource9_GetType])(host);   // D3DRESOURCETYPE
+    uint32_t type = D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(host)[D3D9_SLOT_IDirect3DResource9_GetType])(host));   // D3DRESOURCETYPE
     static const int8_t by_type[] = {-1, D3D9_IDirect3DSurface9, -1, D3D9_IDirect3DTexture9, D3D9_IDirect3DVolumeTexture9,
                                      D3D9_IDirect3DCubeTexture9, D3D9_IDirect3DVertexBuffer9, D3D9_IDirect3DIndexBuffer9};
     int result = type < sizeof(by_type) ? by_type[type] : -1;
@@ -428,15 +553,54 @@ static unsigned concrete(CPU *c, void *host, unsigned iface) {
     return (unsigned)result;
 }
 
+// ABI amont : un autre thread est dans le dernier Release possible d'un
+// groupe, verrou invité relâché. S'il rend 0, la bibliothèque a détruit le
+// groupe entier (conteneur et niveaux) et a pu redonner l'une de ses adresses
+// à l'objet que l'appelant reçoit ; un ancien mandataire du groupe ne doit pas
+// lui être rendu. Release marque la racine du groupe (celle que drop
+// retirerait) ; une entrée dont la racine ou un ancêtre est marqué attend
+// (verrou relâché) que ce Release ait fini.
+static unsigned releases_in_flight;
+static Entry *group_root(Entry *e) {
+    Entry *root = e;
+    while (root->shared && root->parent) {
+        Entry *up = find(root->parent);
+        if (!up) break;
+        root = up;
+    }
+    return root;
+}
+static int in_release(const Entry *e) {
+    for (unsigned depth = 0; e && depth < 64; ++depth) {
+        if (e->releasing) return 1;
+        e = e->parent ? find(e->parent) : NULL;
+    }
+    return 0;
+}
+static Entry *find_settled(const void *host) {
+    Entry *e = find(host);
+    while (e && releases_in_flight && in_release(e)) {
+        unsigned saved = rt_guest_suspend();
+        sched_yield();
+        rt_guest_resume(saved);
+        e = find(host);
+    }
+    return e;
+}
+
 uint32_t d3d9_proxy(CPU *c, void *host, unsigned iface) {
     if (!host) return 0;
     if (iface >= D3D9_INTERFACE_COUNT) rt_trapf(c, "D3D9 bridge: bad interface id %u", iface);
-    Entry *e = find(host);
+    Entry *e = find_settled(host);
     // Mandataire existant d'un type compatible : même identité pour le jeu.
     // Sinon (adresse hôte réutilisée par un objet d'un autre type après la
     // destruction d'un conteneur), un nouveau mandataire remplace l'ancien.
     if (e && e->proxy && proxy_accepts(tag_of(e->proxy), rt_d3d9_interfaces[iface].derived)) return e->proxy;
     unsigned type = concrete(c, host, iface);
+    // concrete peut avoir relâché le verrou invité (GetType, ABI amont) : un
+    // autre thread a pu créer ce mandataire, et e n'est plus sûr.
+    e = find_settled(host);
+    if (e && e->proxy && proxy_accepts(tag_of(e->proxy), rt_d3d9_interfaces[iface].derived)) return e->proxy;
     uint32_t table = vtable(c, type), proxy = rt_alloc(D3D9_PROXY_SIZE);
     if (!proxy) rt_trapf(c, "D3D9 bridge: guest proxy allocation failed");
     W32(proxy, table);
@@ -463,12 +627,15 @@ static void unlink_entry(Entry *e) {
     erase(e);
     --live;
 }
+static void fullscreen_forget(const void *owner);
 // Retire une entrée, son mandataire et tous les objets qui en dépendent.
 static void retire_group(Entry *e) {
     const void *host = e->host;
     uint32_t proxy = e->proxy, children = e->children;
     unlink_entry(e);
     retire(proxy);
+    d3d9_lock_forget((void *)host);   // alias de Lock encore tenus (ABI amont)
+    fullscreen_forget(host);
     for (size_t i = 0; children && i < capacity; ++i)
         if (entries[i].parent == host && entries[i].host != TOMBSTONE) {
             entries[i].parent = NULL;
@@ -500,13 +667,7 @@ static void link_child(const void *host, const void *parent, int shared) {
 static void drop(uint32_t proxy) {
     Entry *e = find(proxy_host(proxy));
     if (!e || e->proxy != proxy) { retire(proxy); return; }   // mandataire déjà remplacé
-    Entry *root = e;
-    while (root->shared && root->parent) {
-        Entry *up = find(root->parent);
-        if (!up) break;
-        root = up;
-    }
-    retire_group(root);
+    retire_group(group_root(e));
 }
 
 static void *self_of(CPU *c, const D3d9Method *m) {
@@ -546,9 +707,12 @@ void d3d9_child_out(CPU *c, uint32_t guest, void *host, unsigned iface, const vo
 }
 
 void *d3d9_hwnd(CPU *c, uint32_t guest) {
-    return rt_handle_require(c, guest, RT_SDL_WINDOW, "HWND (SDL_Window created by the SDL bridge)");
+    return host_hwnd(rt_handle_require(c, guest, RT_SDL_WINDOW, "HWND (SDL_Window created by the SDL bridge)"));
 }
-static uint32_t guest_hwnd(const void *window) { return window ? rt_handle_find(window, RT_SDL_WINDOW) : 0; }
+static uint32_t guest_hwnd(void *hwnd) {
+    void *window = window_of_hwnd(hwnd);
+    return window ? rt_handle_find(window, RT_SDL_WINDOW) : 0;
+}
 
 // pSharedHandle. Une création d3d9Ex en mémoire système à un seul niveau
 // (texture, surface hors écran) y passe un pointeur vers ses pixels : la
@@ -565,8 +729,8 @@ static uint32_t guest_hwnd(const void *window) { return window ? rt_handle_find(
 static int host_device_is_ex(void *device) {
     void *ex = NULL;
     typedef int32_t (*QueryEx)(void *, const void *, void **);
-    int yes = ((QueryEx)D3D9_VTBL(device)[0])(device, rt_d3d9_interfaces[D3D9_IDirect3DDevice9Ex].iid, &ex) >= 0 && ex;
-    if (ex) ((uint32_t (*)(void *))D3D9_VTBL(ex)[2])(ex);
+    int yes = D3D9_HOST(((QueryEx)D3D9_VTBL(device)[0])(device, rt_d3d9_interfaces[D3D9_IDirect3DDevice9Ex].iid, &ex)) >= 0 && ex;
+    if (ex) D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(ex)[2])(ex));
     return yes;
 }
 void *d3d9_shared(CPU *c, uint32_t guest, int user_memory, void **slot) {
@@ -623,7 +787,58 @@ void d3d9_user_memory_check(CPU *c, void *slot, uint32_t width, uint32_t height,
     rt_span(c, (uint32_t)((uintptr_t)pixels - (uintptr_t)M), size);
 }
 
+// Plein écran demandé à la bibliothèque amont : elle refuse Windowed = FALSE
+// (D3DERR_INVALIDCALL), le plein écran appartient à l'hôte (SDL, comme pour
+// OpenGL). L'appareil est donc créé fenêtré dans la vue, et le jeu relit
+// Windowed = FALSE et sa fréquence. L'état demandé est gardé par objet hôte :
+// appareil (CreateDevice, Reset : chaîne implicite) ou chaîne additionnelle
+// (CreateAdditionalSwapChain). GetPresentParameters d'une chaîne sans état
+// propre lit celui de son appareil (GetDevice). Table sous le verrou invité.
+typedef struct { const void *owner; int active; uint32_t refresh; } FullscreenAsked;
+static FullscreenAsked *fullscreen_asked;
+static size_t fullscreen_count, fullscreen_capacity;
+static _Thread_local FullscreenAsked fullscreen_call;   // appel en cours sur ce thread (params_in → params_out)
+static _Thread_local int fullscreen_call_pending;
+static FullscreenAsked *fullscreen_of(const void *owner) {
+    for (size_t i = 0; owner && i < fullscreen_count; ++i)
+        if (fullscreen_asked[i].owner == owner) return &fullscreen_asked[i];
+    return NULL;
+}
+static void fullscreen_forget(const void *owner) {
+    FullscreenAsked *f = fullscreen_of(owner);
+    if (f) *f = fullscreen_asked[--fullscreen_count];
+}
+static void fullscreen_publish(const void *owner, FullscreenAsked asked) {
+    if (!owner) return;
+    FullscreenAsked *f = fullscreen_of(owner);
+    if (!f) {   // fenêtré aussi : une chaîne additionnelle fenêtrée ne lit pas l'état de son appareil
+        if (fullscreen_count == fullscreen_capacity) {
+            size_t next = fullscreen_capacity ? 2 * fullscreen_capacity : 4;
+            FullscreenAsked *bigger = realloc(fullscreen_asked, next * sizeof(*bigger));
+            if (!bigger) abort();
+            fullscreen_asked = bigger, fullscreen_capacity = next;
+        }
+        f = &fullscreen_asked[fullscreen_count++];
+    }
+    *f = (FullscreenAsked){owner, asked.active, asked.refresh};
+}
+// État d'une chaîne d'échange (seul params_out sans appel en cours :
+// IDirect3DSwapChain9::GetPresentParameters) sans entrée propre : celui de
+// son appareil, donc de sa chaîne implicite.
+static FullscreenAsked fullscreen_lookup(const void *swap_chain) {
+    FullscreenAsked *f = fullscreen_of(swap_chain);
+    if (f || !swap_chain || !fullscreen_count) return f ? *f : (FullscreenAsked){0};
+    void *device = NULL;
+    if (D3D9_HOST(((int32_t (*)(const void *, void **))D3D9_VTBL(swap_chain)[D3D9_SLOT_IDirect3DSwapChain9_GetDevice])(
+            swap_chain, &device)) < 0 || !device)
+        return (FullscreenAsked){0};
+    f = fullscreen_of(device);
+    FullscreenAsked asked = f ? *f : (FullscreenAsked){0};
+    D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(device)[2])(device));   // Release de GetDevice
+    return asked;
+}
 void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *h, int input) {
+    fullscreen_call_pending = 0;
     if (!guest) return NULL;
     memset(h, 0, sizeof(*h));
     if (!input) { rt_write_span(c, guest, PP_SIZE); return h; }
@@ -632,11 +847,46 @@ void *d3d9_params_in(CPU *c, uint32_t guest, D3d9HostParams *h, int input) {
     for (unsigned i = 0; i < 7; ++i) before[i] = R32(guest + 4 * i);
     h->hDeviceWindow = d3d9_hwnd(c, R32(guest + PP_HWND));
     for (unsigned i = 0; i < 6; ++i) after[i] = R32(guest + PP_WINDOWED + 4 * i);
+    if (library_abi == RT_D3D9_ABI_UPSTREAM) {
+        fullscreen_call = (FullscreenAsked){NULL, !h->Windowed, h->FullScreen_RefreshRateInHz};
+        fullscreen_call_pending = 1;   // publié par d3d9_params_out si l'appel réussit
+        if (!h->Windowed) {
+            static int logged;
+            if (!logged) { logged = 1; fprintf(stderr, "d3d9: fullscreen device created windowed (the window is fullscreen through SDL)\n"); }
+            h->Windowed = 1;
+            h->FullScreen_RefreshRateInHz = 0;
+        }
+    }
     return h;
 }
-void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *h) {
+// Mode plein écran de CreateDeviceEx / ResetEx (après leurs paramètres) : la
+// bibliothèque amont refuse un mode avec Windowed = TRUE (ResetEx), il ne
+// passe donc pas quand d3d9_params_in a rendu la demande fenêtrée.
+void *d3d9_fullscreen_mode_in(CPU *c, uint32_t guest) {
+    void *mode = d3d9_in(c, guest, 24);
+    return fullscreen_call_pending && fullscreen_call.active ? NULL : mode;
+}
+void d3d9_params_out(CPU *c, uint32_t guest, const D3d9HostParams *given, const void *owner) {
     if (!guest) return;
     rt_write_span(c, guest, PP_SIZE);
+    D3d9HostParams copy;
+    const D3d9HostParams *h = given;
+    if (library_abi == RT_D3D9_ABI_UPSTREAM) {
+        FullscreenAsked asked;
+        if (fullscreen_call_pending) {
+            fullscreen_publish(owner, fullscreen_call);
+            fullscreen_call_pending = 0;
+            asked = fullscreen_call;
+        } else {
+            asked = fullscreen_lookup(owner);   // GetPresentParameters
+        }
+        if (asked.active && given->Windowed) {
+            copy = *given;
+            copy.Windowed = 0;
+            copy.FullScreen_RefreshRateInHz = asked.refresh;
+            h = &copy;
+        }
+    }
     const uint32_t *before = &h->BackBufferWidth, *after = &h->Windowed;
     for (unsigned i = 0; i < 7; ++i) W32(guest + 4 * i, before[i]);
     W32(guest + PP_HWND, guest_hwnd(h->hDeviceWindow));
@@ -775,8 +1025,8 @@ static int interface_of_iid(const uint8_t *iid) {
 }
 
 typedef int32_t (*Query)(void *, const void *, void **);
-static uint32_t host_addref(void *object) { return ((uint32_t (*)(void *))D3D9_VTBL(object)[1])(object); }
-static uint32_t host_release(void *object) { return ((uint32_t (*)(void *))D3D9_VTBL(object)[2])(object); }
+static uint32_t host_addref(void *object) { return D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(object)[1])(object)); }
+static uint32_t host_release(void *object) { return D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(object)[2])(object)); }
 
 // Type concret d'un objet rendu comme IUnknown sans mandataire connu
 // (conteneur d'une surface : texture, cube ou chaîne d'échange) : demandé à
@@ -787,7 +1037,7 @@ static int identify(void *object, void **typed) {
     for (unsigned i = 0; i < rt_d3d9_interface_count; ++i) {
         if (rt_d3d9_interfaces[i].abstract) continue;
         void *same = NULL;
-        if (((Query)D3D9_VTBL(object)[0])(object, rt_d3d9_interfaces[i].iid, &same) >= 0 && same) {
+        if (D3D9_HOST(((Query)D3D9_VTBL(object)[0])(object, rt_d3d9_interfaces[i].iid, &same)) >= 0 && same) {
             *typed = same;
             return (int)i;
         }
@@ -800,7 +1050,13 @@ static int identify(void *object, void **typed) {
 // référence portée par unknown est consommée ; le mandataire rendu en porte
 // une sur son propre pointeur d'interface. 0 si l'objet n'a aucune interface d3d9.
 static uint32_t identity_proxy(CPU *c, void *unknown) {
-    Entry *u = find(unknown);
+    // Comme d3d9_proxy : ni U ni le mandataire canonique ne viennent d'un
+    // groupe dont le dernier Release est en cours.
+    Entry *u = find_settled(unknown), *typed_entry;
+    while (u && u->canon && releases_in_flight && (typed_entry = find(proxy_host(u->canon))) && in_release(typed_entry)) {
+        find_settled(proxy_host(u->canon));
+        u = find_settled(unknown);
+    }
     uint32_t proxy;
     if (u && u->canon) {
         proxy = u->canon;
@@ -849,7 +1105,7 @@ void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a) {
     uint32_t out = R32(a + 4);
     if (out) rt_write_span(c, out, 4);
     void *object = NULL;
-    int32_t hr = ((Query)D3D9_VTBL(self)[0])(self, riid, out ? &object : NULL);
+    int32_t hr = D3D9_HOST(((Query)D3D9_VTBL(self)[0])(self, riid, out ? &object : NULL));
     c->eax = (uint32_t)wrap_by_iid(c, hr, riid, object, out);
     // Autre pointeur d'interface du même objet : même compte, retiré avec lui.
     uint32_t proxy = out && (int32_t)c->eax >= 0 ? R32(out) : 0;
@@ -859,8 +1115,19 @@ void d3d9_manual_IUnknown_QueryInterface(CPU *c, void *self, uint32_t a) {
 
 void d3d9_manual_IUnknown_Release(CPU *c, void *self, uint32_t a) {
     uint32_t proxy = R32(a - 4);
+    Entry *e = rt_d3d9_unlocked_calls ? find(self) : NULL;
+    const void *marked = NULL;   // racine du groupe que ce Release peut détruire
+    if (e && e->proxy == proxy) {
+        Entry *root = group_root(e);
+        if (root->releasing < UINT8_MAX) { ++root->releasing; ++releases_in_flight; marked = root->host; }
+    }
     uint32_t count = host_release(self);
-    if (!count) drop(proxy);
+    if (marked) {   // entrée relue : la table a pu grandir ou la racine être retirée
+        Entry *root = find(marked);
+        if (root && root->releasing) --root->releasing;
+        --releases_in_flight;
+    }
+    if (!count) drop(proxy);   // alias de Lock rendus avec le groupe (retire_group)
     c->eax = count;
 }
 
@@ -869,7 +1136,7 @@ static void get_container(CPU *c, void *self, uint32_t a, unsigned slot) {
     uint32_t out = R32(a + 4);
     if (out) rt_write_span(c, out, 4);
     void *object = NULL;
-    int32_t hr = ((Query)D3D9_VTBL(self)[slot])(self, riid, out ? &object : NULL);
+    int32_t hr = D3D9_HOST(((Query)D3D9_VTBL(self)[slot])(self, riid, out ? &object : NULL));
     c->eax = (uint32_t)wrap_by_iid(c, hr, riid, object, out);
 }
 void d3d9_manual_IDirect3DSurface9_GetContainer(CPU *c, void *self, uint32_t a) {
@@ -889,8 +1156,9 @@ static void set_private_data(CPU *c, void *self, uint32_t a, unsigned slot) {
         c->eax = D3D9_E_NOTIMPL;
         return;
     }
-    c->eax = (uint32_t)((int32_t (*)(void *, const void *, const void *, uint32_t, uint32_t))D3D9_VTBL(self)[slot])(
-        self, guid, d3d9_in(c, data, size), size, flags);
+    const void *bytes = d3d9_in(c, data, size);
+    c->eax = (uint32_t)D3D9_HOST(((int32_t (*)(void *, const void *, const void *, uint32_t, uint32_t))D3D9_VTBL(self)[slot])(
+        self, guid, bytes, size, flags));
 }
 void d3d9_manual_IDirect3DResource9_SetPrivateData(CPU *c, void *self, uint32_t a) {
     set_private_data(c, self, a, D3D9_SLOT_IDirect3DResource9_SetPrivateData);
@@ -906,10 +1174,10 @@ void d3d9_manual_IDirect3DVertexDeclaration9_GetDeclaration(CPU *c, void *self, 
     Get get = (Get)D3D9_VTBL(self)[D3D9_SLOT_IDirect3DVertexDeclaration9_GetDeclaration];
     uint32_t elements = R32(a), count_at = R32(a + 4), count = 0;
     if (count_at) rt_write_span(c, count_at, 4);
-    int32_t hr = get(self, NULL, &count);
+    int32_t hr = D3D9_HOST(get(self, NULL, &count));
     if (hr >= 0 && elements && decl_word32 && count <= 65) {
         uint8_t host[65 * 8];
-        hr = get(self, host, &count);
+        hr = D3D9_HOST(get(self, host, &count));
         uint8_t *guest = rt_write_span(c, elements, 12ull * count);
         for (uint32_t e = 0; hr >= 0 && e < count; ++e) {
             uint16_t stream, offset;
@@ -917,7 +1185,10 @@ void d3d9_manual_IDirect3DVertexDeclaration9_GetDeclaration(CPU *c, void *self, 
             uint32_t wide[2] = {stream, offset};
             memcpy(guest + 12 * e, wide, 8); memcpy(guest + 12 * e + 8, host + 8 * e + 4, 4);
         }
-    } else if (hr >= 0 && elements) hr = get(self, rt_write_span(c, elements, 8ull * count), &count);
+    } else if (hr >= 0 && elements) {
+        void *array = rt_write_span(c, elements, 8ull * count);
+        hr = D3D9_HOST(get(self, array, &count));
+    }
     if (count_at) W32(count_at, count);
     c->eax = (uint32_t)hr;
 }
@@ -963,8 +1234,14 @@ enum {
     s_clear = D3D9_SLOT_IDirect3DDevice9_Clear,
 };
 #define DEV_CALL(type, dev, slot, ...) ((type)D3D9_VTBL(dev)[slot])(dev, __VA_ARGS__)
+// Dessin du compteur F3 sur le tampon arrière, appels au périphérique
+// seulement (sans le verrou invité avec l'ABI amont). Le comptage
+// (fps_overlay_tick, compteurs non atomiques) reste sous le verrou invité.
+static void draw_overlay(void *dev);
 void rt_d3d9_draw_overlay(void *dev) {   // aussi appelé par tests/checks_d3d9.c
-    if (!fps_overlay_tick()) return;      // masqué : aucun appel au device
+    if (fps_overlay_tick()) draw_overlay(dev);   // masqué : aucun appel au device
+}
+static void draw_overlay(void *dev) {
     typedef int32_t (*GetBB)(void *, uint32_t, uint32_t, uint32_t, void **);
     typedef int32_t (*RT)(void *, uint32_t, void *);
     typedef int32_t (*GetRT)(void *, uint32_t, void **);
@@ -983,8 +1260,8 @@ void rt_d3d9_draw_overlay(void *dev) {   // aussi appelé par tests/checks_d3d9.
     DEV_CALL(GetRS, dev, s_get_rs, RS_COLORWRITE, &mask);
     DEV_CALL(RT, dev, s_set_rt, 0, back);                // remet la zone d'affichage au tampon entier
     DEV_CALL(VP, dev, s_get_vp, &full);
-    static FpsRect rects[FPS_OVERLAY_MAX_RECTS];
-    static D3d9Rect boxes[FPS_OVERLAY_MAX_RECTS];
+    FpsRect rects[FPS_OVERLAY_MAX_RECTS];   // sur la pile (16 Kio) : Present sans verrou invité (ABI amont)
+    D3d9Rect boxes[FPS_OVERLAY_MAX_RECTS];
     int n = fps_overlay_text_rects("Metal", (int)full.Height, rects, FPS_OVERLAY_MAX_RECTS);
     if (n) {
         DEV_CALL(SetRS, dev, s_set_rs, RS_SCISSOR, 0);
@@ -1029,7 +1306,7 @@ static uint64_t presents_started, presents_done;     // sous le verrou invité
 static struct { void *query; uint64_t issued; } event_issued[EVENT_SLOTS];
 static int strict_events(void) { return RT_ENV_FLAG("P2_D3D9_STRICT_EVENTS"); }
 static int is_event(void *query) {
-    return ((uint32_t (*)(void *))D3D9_VTBL(query)[D3D9_SLOT_IDirect3DQuery9_GetType])(query) == D3DQUERYTYPE_EVENT;
+    return D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(query)[D3D9_SLOT_IDirect3DQuery9_GetType])(query)) == D3DQUERYTYPE_EVENT;
 }
 static size_t event_find(void *query) {             // SIZE_MAX si absente
     for (size_t k = 0, h = ((uintptr_t)query >> 4) % EVENT_SLOTS; k < EVENT_PROBE; ++k)
@@ -1044,7 +1321,7 @@ static size_t event_place(void *query) {
 }
 void d3d9_manual_IDirect3DQuery9_Issue(CPU *c, void *self, uint32_t a) {
     uint32_t flags = R32(a);
-    c->eax = (uint32_t)((int32_t (*)(void *, uint32_t))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DQuery9_Issue])(self, flags);
+    c->eax = (uint32_t)D3D9_HOST(((int32_t (*)(void *, uint32_t))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DQuery9_Issue])(self, flags));
     if ((int32_t)c->eax < 0 || !(flags & D3DISSUE_END) || strict_events() || !is_event(self)) return;
     size_t i = event_place(self);
     event_issued[i].query = self; event_issued[i].issued = presents_started;
@@ -1052,8 +1329,8 @@ void d3d9_manual_IDirect3DQuery9_Issue(CPU *c, void *self, uint32_t a) {
 void d3d9_manual_IDirect3DQuery9_GetData(CPU *c, void *self, uint32_t a) {
     uint32_t data = R32(a), size = R32(a + 4), flags = R32(a + 8);
     void *out = d3d9_out(c, data, size);
-    int32_t hr = ((int32_t (*)(void *, void *, uint32_t, uint32_t))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DQuery9_GetData])(
-        self, out, size, flags);
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, uint32_t, uint32_t))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DQuery9_GetData])(
+        self, out, size, flags));
     size_t i = hr == 1 /* S_FALSE */ && !strict_events() ? event_find(self) : SIZE_MAX;
     if (i != SIZE_MAX && event_issued[i].issued < presents_done && is_event(self)) {
         if (out) { uint32_t yes = 1; memcpy(out, &yes, size < 4 ? size : 4); }   // BOOL TRUE (octets bas)
@@ -1082,18 +1359,20 @@ static int gamma_identity(const uint16_t *ramp) {
 }
 static void *windowed_device_window(void *device) {   // fenêtre SDL de la chaîne 0 si fenêtrée, sinon NULL
     void *chain = NULL;
-    if (((int32_t (*)(void *, uint32_t, void **))D3D9_VTBL(device)[D3D9_SLOT_IDirect3DDevice9_GetSwapChain])(device, 0, &chain) < 0 || !chain)
+    if (D3D9_HOST(((int32_t (*)(void *, uint32_t, void **))D3D9_VTBL(device)[D3D9_SLOT_IDirect3DDevice9_GetSwapChain])(device, 0, &chain)) < 0
+        || !chain)
         return NULL;
     D3d9HostParams params; memset(&params, 0, sizeof(params));
-    int ok = ((int32_t (*)(void *, D3d9HostParams *))D3D9_VTBL(chain)[D3D9_SLOT_IDirect3DSwapChain9_GetPresentParameters])(chain, &params) >= 0;
-    ((uint32_t (*)(void *))D3D9_VTBL(chain)[D3D9_SLOT_IUnknown_Release])(chain);
-    return ok && params.Windowed ? params.hDeviceWindow : NULL;
+    int ok = D3D9_HOST(((int32_t (*)(void *, D3d9HostParams *))D3D9_VTBL(chain)[D3D9_SLOT_IDirect3DSwapChain9_GetPresentParameters])(
+        chain, &params)) >= 0;
+    D3D9_HOST(((uint32_t (*)(void *))D3D9_VTBL(chain)[D3D9_SLOT_IUnknown_Release])(chain));
+    return ok && params.Windowed ? window_of_hwnd(params.hDeviceWindow) : NULL;
 }
 void d3d9_manual_IDirect3DDevice9_SetGammaRamp(CPU *c, void *self, uint32_t a) {
     uint32_t chain = R32(a), flags = R32(a + 4), guest_ramp = R32(a + 8);
     const uint16_t *ramp = d3d9_in(c, guest_ramp, GAMMA_ENTRIES * 2);
-    ((void (*)(void *, uint32_t, uint32_t, const void *))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DDevice9_SetGammaRamp])(
-        self, chain, flags, ramp);
+    D3D9_HOST_VOID(((void (*)(void *, uint32_t, uint32_t, const void *))D3D9_VTBL(self)[D3D9_SLOT_IDirect3DDevice9_SetGammaRamp])(
+        self, chain, flags, ramp));
     if (!ramp || chain || !rt_d3d9_window_gamma) return;
     int identity = gamma_identity(ramp);
     if (identity && !gamma_state.applied) return;
@@ -1122,8 +1401,8 @@ static int d3d9_present_call(CPU *c, const char *name, void *data) {
     const D3d9Method *m = data;
     if (m->name[9] == 'D') {   // IDirect3DDevice9::Present (pas la chaîne d'échange)
         void *device = self_of(c, m);
-        rt_native_plugins_present(device);   // greffons natifs (native_plugin.c)
-        rt_d3d9_draw_overlay(device);
+        rt_native_plugins_present(device);   // greffons natifs (native_plugin.c), verrou invité tenu
+        if (fps_overlay_tick()) D3D9_HOST_VOID(draw_overlay(device));   // compté sous le verrou invité, dessiné sans
     }
     uint64_t ticket = ++presents_started;
     d3d9_call(c, name, data);
@@ -1173,8 +1452,8 @@ static int d3d9_shim(CPU *c, const char *name) {
             c->eax = 0;
             return 1;
         }
-        void *d3d = library_create(sdk);
-        if (!d3d) fprintf(stderr, "d3d9: d3d9metal_Direct3DCreate9(%u) returned NULL\n", sdk);
+        void *d3d = D3D9_HOST(library_create(sdk));
+        if (!d3d) fprintf(stderr, "d3d9: Direct3DCreate9(%u) of the native library returned NULL\n", sdk);
         c->eax = d3d9_proxy(c, d3d, D3D9_IDirect3D9);
         return 1;
     }
@@ -1193,7 +1472,7 @@ static int d3d9_shim(CPU *c, const char *name) {
             return 1;
         }
         void *d3d = NULL;
-        int32_t hr = library_create_ex(sdk, &d3d);
+        int32_t hr = D3D9_HOST(library_create_ex(sdk, &d3d));
         if (hr < 0 || !d3d) fprintf(stderr, "d3d9: Direct3DCreate9Ex(%u) failed (0x%08x)\n", sdk, (uint32_t)hr);
         else W32(out, d3d9_proxy(c, d3d, D3D9_IDirect3D9Ex));
         c->eax = (uint32_t)hr;
