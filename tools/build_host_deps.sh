@@ -128,18 +128,32 @@ if [ "$(git -C "$M" rev-parse HEAD 2>/dev/null)" != "$MTLD3D_REV" ]; then
     rm -rf "$M" && git init -q "$M" && git -C "$M" fetch -q --depth 1 "$MTLD3D_URL" "$MTLD3D_REV" \
         && git -C "$M" checkout -q FETCH_HEAD
 fi
-# setup.sh's build (upstream's `make native-d3d` with PROD=1: NDEBUG for the C
-# and C++), at upstream's deployment target rather than MIN_MACOS. No
-# build-machine path in the published library (Rust panic locations, C++
-# asserts of snmalloc); the windows/ workspace sets no rustflags for macOS
-# targets, so RUSTFLAGS is safe.
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+# Runs a cargo command with no build-machine path left in what it builds (Rust
+# panic locations, C and C++ file names): src target [C flags] -- command...
+# The paths may hold spaces (a volume name), so the Rust flags go in
+# CARGO_ENCODED_RUSTFLAGS (0x1f-separated) and the C flags shell-quoted
+# (cc-rs's CC_SHELL_ESCAPED_FLAGS). The last matching prefix wins, so the
+# broadest comes first. Neither mtld3d workspace sets rustflags for macOS
+# targets, which the variable would replace.
+without_build_paths() {
+    local src=$1 target=$2 cflags=() rust=() c IFS
+    shift 2
+    while [ "$1" != -- ]; do cflags+=("$1"); shift; done
+    shift
+    rust=(--remap-path-prefix="$HOME=~" --remap-path-prefix="$CARGO_HOME_DIR=cargo"
+          --remap-path-prefix="$target=target" --remap-path-prefix="$src=mtld3d")
+    c=$(printf '%q ' ${cflags[@]+"${cflags[@]}"} -ffile-prefix-map="$HOME=~" -ffile-prefix-map="$CARGO_HOME_DIR=cargo" \
+        -ffile-prefix-map="$src=mtld3d")
+    IFS=$'\x1f'
+    CARGO_ENCODED_RUSTFLAGS="${rust[*]}" CC_SHELL_ESCAPED_FLAGS=1 CFLAGS="$c" CXXFLAGS="$c" "$@"
+}
+# setup.sh's build (upstream's `make native-d3d` with PROD=1: NDEBUG for the C
+# and C++), at upstream's deployment target rather than MIN_MACOS.
 D3D9_TARGET="$WORK/build/mtld3d"
-(cd "$M/windows" && env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR="$D3D9_TARGET" \
+(cd "$M/windows" && without_build_paths "$M" "$D3D9_TARGET" -DNDEBUG -- \
+    env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 CARGO_TARGET_DIR="$D3D9_TARGET" \
     MACOSX_DEPLOYMENT_TARGET="$MTLD3D_MIN_MACOS" \
-    RUSTFLAGS="--remap-path-prefix=$M=mtld3d --remap-path-prefix=$D3D9_TARGET=target --remap-path-prefix=$CARGO_HOME_DIR=cargo --remap-path-prefix=$HOME=~" \
-    CFLAGS="-DNDEBUG -ffile-prefix-map=$M=mtld3d -ffile-prefix-map=$CARGO_HOME_DIR=cargo -ffile-prefix-map=$HOME=~" \
-    CXXFLAGS="-DNDEBUG -ffile-prefix-map=$M=mtld3d -ffile-prefix-map=$CARGO_HOME_DIR=cargo -ffile-prefix-map=$HOME=~" \
     cargo rustc -q --profile production -p d3d9 --target aarch64-apple-darwin \
     -- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib)
 cp "$D3D9_TARGET/aarch64-apple-darwin/production/libd3d9.dylib" "$PREFIX/lib/"
@@ -172,7 +186,16 @@ done
 # --- Fontconfig configuration, licenses, manifest -------------------------
 cd "$PREFIX"
 rm -rf share var bin
-leaks=$(grep -rlI "$HOME\|$WORK" . || true; for f in lib/*.dylib; do [ -L "$f" ] || ! strings "$f" | grep -q -e "$HOME" -e "$WORK" || echo "$f"; done)
+# strings goes to a file first: `strings | grep -q` would let grep's early exit
+# kill strings with SIGPIPE, which pipefail turns into a pass.
+STRINGS="$WORK/build/strings.txt"
+leaks=$(grep -rlIF -e "$HOME" -e "$WORK" . || true
+        for f in lib/*.dylib; do
+            [ -L "$f" ] && continue
+            strings -a "$f" > "$STRINGS"   # -a: the whole file, not only its sections
+            if grep -qF -e "$HOME" -e "$WORK" "$STRINGS"; then echo "$f"; fi
+        done)
+rm -f "$STRINGS"
 [ -z "$leaks" ] || { echo "build paths left in:"; echo "$leaks"; exit 1; } >&2
 cp "$WORK/src/SDL3/LICENSE.txt" licenses/SDL3.txt
 cp "$WORK/src/sdl2-compat/LICENSE.txt" licenses/sdl2-compat.txt
