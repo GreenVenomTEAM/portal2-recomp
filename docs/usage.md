@@ -153,7 +153,7 @@ free Apple developer accounts cannot sign: it would need a paid account.
   "d3d9metal_dylib": "/path/to/libd3d9.dylib",
   "d3d9metal_ios": {"device": "/path/to/libd3d9metal.a"},
   "ios_bundle_id": "com.yourname.portal2",
-  "host_prefix": "/path/to/deps/p2-host-deps-1-macos-arm64",
+  "host_prefix": "/path/to/deps/p2-host-deps-2-macos-arm64",
   "depot_id": 661,
   "games": {
     "hl2": {
