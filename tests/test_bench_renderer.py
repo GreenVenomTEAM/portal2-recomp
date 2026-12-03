@@ -134,7 +134,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(runs[1]['env']['P2_D3D9METAL'], '/x/libd3d9.dylib')
         self.assertEqual(len(runs[1]['caches']), 2)
         self.assertTrue(runs[1]['caches'][0].endswith('portal2-userdata-bench-d3d9/d3d9metal-cache'))
-        self.assertEqual(runs[1]['caches'][1], str(Path(args.binary).parent / 'mtld3d_shaders.bin'))
+        self.assertEqual(runs[1]['caches'][1], str(Path(args.binary).resolve().parent / 'mtld3d_shaders.bin'))
         self.assertEqual(len(runs[0]['caches']), 1)
         self.assertTrue(runs[0]['caches'][0].endswith('portal2-userdata-bench-gl/update/glshaders.cfg'))
 
@@ -144,6 +144,37 @@ class Plan(unittest.TestCase):
         self.assertEqual([len(r['caches']) for r in bench.build_plan(args, config)], [1, 1])
         args = bench.parse_args(['--rounds', '1', '--d3d9-dylib', '/x/libd3d9.dylib', '--binary', '/b/game'])
         self.assertEqual(bench.build_plan(args, config)[1]['caches'][1], '/b/mtld3d_shaders.bin')
+
+    def test_upstream_cache_next_to_the_resolved_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            (tmp / 'real').mkdir()
+            (tmp / 'real/game').write_bytes(b'')
+            (tmp / 'links').mkdir()
+            (tmp / 'links/game').symlink_to(tmp / 'real/game')
+            config = {'game_root': '/g', 'linux_root': '/l', 'user_dir': str(tmp / 'portal2-userdata')}
+            args = bench.parse_args(['--rounds', '1', '--d3d9-dylib', '/x/libd3d9.dylib',
+                                     '--binary', str(tmp / 'links/game')])
+            run = bench.build_plan(args, config)[1]
+            self.assertEqual(run['command'][0], str(tmp / 'real/game'))
+            self.assertEqual(run['caches'][1], str(tmp / 'real/mtld3d_shaders.bin'))
+
+    def test_cold_prepare_never_removes_a_directory_named_like_upstreams_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'copy').mkdir()
+            (tmp / 'mtld3d_shaders.bin').mkdir()
+            (tmp / 'mtld3d_shaders.bin/keep').write_text('x')
+            (tmp / 'target').mkdir()
+            (tmp / 'target/keep').write_text('x')
+            (tmp / 'linked-cache').symlink_to(tmp / 'target')
+            run = {'copy': str(tmp / 'copy'), 'copy_source': str(tmp), 'cold': True, 'video': {},
+                   'caches': [str(tmp / 'mtld3d_shaders.bin'), str(tmp / 'linked-cache')]}
+            (tmp / 'run').mkdir()
+            bench.prepare(run, tmp / 'run')
+            self.assertTrue((tmp / 'mtld3d_shaders.bin/keep').exists())
+            self.assertFalse((tmp / 'linked-cache').exists())
+            self.assertTrue((tmp / 'target/keep').exists())
 
     def test_upstream_library_from_exports(self):
         with tempfile.TemporaryDirectory() as tmp:

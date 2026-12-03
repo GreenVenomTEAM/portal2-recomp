@@ -280,8 +280,9 @@ def build_plan(args, config):
             cold = args.cold and round_index == 1
             if renderer == 'd3d9':
                 caches = [copy / 'd3d9metal-cache']
-                # Upstream ignores P2_D3D9_CACHE: its cache sits next to the executable.
-                if upstream_library(args.d3d9_dylib): caches.append(Path(args.binary).parent / UPSTREAM_CACHE)
+                # Upstream ignores P2_D3D9_CACHE: its cache sits next to the
+                # executable, the resolved one the command runs.
+                if upstream_library(args.d3d9_dylib): caches.append(Path(command[0]).parent / UPSTREAM_CACHE)
             else:
                 caches = [copy / 'update/glshaders.cfg']
             runs.append({'renderer': renderer, 'round': round_index, 'cold': cold, 'copy': str(copy),
@@ -358,8 +359,10 @@ def prepare(run, run_dir):
     if not copy.exists(): shutil.copytree(run['copy_source'], copy, symlinks=True)
     if run['cold']:
         for cache in map(Path, run['caches']):
-            if cache.is_dir(): shutil.rmtree(cache)
-            elif cache.exists(): cache.unlink()
+            # A link or file goes, never what a link points to; upstream's
+            # cache is a file, so a directory of that name is left alone.
+            if cache.is_symlink() or cache.is_file(): cache.unlink()
+            elif cache.is_dir() and cache.name != UPSTREAM_CACHE: shutil.rmtree(cache)
     video = copy / 'update/cfg/video.txt'
     video.parent.mkdir(parents=True, exist_ok=True)
     before = video.read_text(errors='replace') if video.exists() else ''
