@@ -181,6 +181,10 @@ cd "$PREFIX/lib"
 rm -rf cmake pkgconfig ./*.a ./*.la
 for lib in *.dylib; do
     [ -L "$lib" ] && continue
+    # The Metal libraries' debug map (OSO stabs) names the build directory's
+    # object files, which no remap reaches: drop it and the local symbols
+    # (the exports stay).
+    case "$lib" in libd3d9.dylib|libd3d9metal.dylib) strip -S -x "$lib" ;; esac
     id=$(otool -D "$lib" | tail -1)
     args=(-id "@rpath/${id##*/}")
     for dep in $(otool -L "$lib" | awk 'NR > 1 {print $1}'); do
@@ -204,16 +208,18 @@ done
 # --- Fontconfig configuration, licenses, manifest -------------------------
 cd "$PREFIX"
 rm -rf share var bin
-# strings goes to a file first: `strings | grep -q` would let grep's early exit
-# kill strings with SIGPIPE, which pipefail turns into a pass.
-STRINGS="$WORK/build/strings.txt"
-leaks=$(grep -rlIF -e "$HOME" -e "$WORK" . || true
-        for f in lib/*.dylib; do
-            [ -L "$f" ] && continue
-            strings -a "$f" > "$STRINGS"   # -a: the whole file, not only its sections
-            if grep -qF -e "$HOME" -e "$WORK" "$STRINGS"; then echo "$f"; fi
-        done)
-rm -f "$STRINGS"
+# Raw bytes of every file, not `strings`, which skips the symbol table (OSO
+# stabs, for one); a file grep cannot read fails the build.
+leak_scan() {
+    local status=0
+    grep -qaF -e "$HOME" -e "$WORK" -e "$CARGO_HOME_DIR" "$1" || status=$?
+    case $status in
+        0) echo "$1" ;;
+        1) ;;
+        *) echo "cannot scan $1 for build paths" >&2; return 1 ;;
+    esac
+}
+leaks=$(find . -type f | while IFS= read -r f; do leak_scan "$f" || exit 1; done)
 [ -z "$leaks" ] || { echo "build paths left in:"; echo "$leaks"; exit 1; } >&2
 cp "$WORK/src/SDL3/LICENSE.txt" licenses/SDL3.txt
 cp "$WORK/src/sdl2-compat/LICENSE.txt" licenses/sdl2-compat.txt
