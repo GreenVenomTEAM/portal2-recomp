@@ -125,7 +125,8 @@ With the upstream library:
   a signed app; and `shaderCache.enable=false` when the executable is inside
   a `.app` bundle, with a line on stderr, since upstream writes
   `mtld3d_shaders.bin` next to the executable and has no key to move it.
-  Outside an app (`build/`) the cache stays on. `P2_D3D9_VENDOR_ID` maps
+  Outside an app (`build/`) the cache stays on (`tools/bench_renderer.py`
+  deletes that file next to its binary for a cold round). `P2_D3D9_VENDOR_ID` maps
   to the spoofs upstream knows: `10de` to `nvidia`, `1002` to `amd`,
   anything else to `none` (the real Apple identity); `P2_D3D9_DEVICE_ID`
   and `P2_D3D9_CACHE` have no upstream counterpart.

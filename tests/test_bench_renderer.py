@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import bench_renderer as bench  # noqa: E402
@@ -131,8 +132,43 @@ class Plan(unittest.TestCase):
             self.assertEqual(r['command'][-2:], ['+map', 'sp_a2_laser_over_goo'])
             self.assertEqual(r['env'].get('P2_RENDERER'), 'd3d9' if r['renderer'] == 'd3d9' else 'opengl')
         self.assertEqual(runs[1]['env']['P2_D3D9METAL'], '/x/libd3d9.dylib')
-        self.assertTrue(runs[1]['cache'].endswith('portal2-userdata-bench-d3d9/d3d9metal-cache'))
-        self.assertTrue(runs[0]['cache'].endswith('portal2-userdata-bench-gl/update/glshaders.cfg'))
+        self.assertEqual(len(runs[1]['caches']), 2)
+        self.assertTrue(runs[1]['caches'][0].endswith('portal2-userdata-bench-d3d9/d3d9metal-cache'))
+        self.assertEqual(runs[1]['caches'][1], str(Path(args.binary).parent / 'mtld3d_shaders.bin'))
+        self.assertEqual(len(runs[0]['caches']), 1)
+        self.assertTrue(runs[0]['caches'][0].endswith('portal2-userdata-bench-gl/update/glshaders.cfg'))
+
+    def test_upstream_cache_only_for_upstream_library(self):
+        config = {'game_root': '/g', 'linux_root': '/l', 'user_dir': '/tmp/u/portal2-userdata'}
+        args = bench.parse_args(['--rounds', '1', '--d3d9-dylib', '/x/libd3d9metal.dylib', '--binary', '/b/game'])
+        self.assertEqual([len(r['caches']) for r in bench.build_plan(args, config)], [1, 1])
+        args = bench.parse_args(['--rounds', '1', '--d3d9-dylib', '/x/libd3d9.dylib', '--binary', '/b/game'])
+        self.assertEqual(bench.build_plan(args, config)[1]['caches'][1], '/b/mtld3d_shaders.bin')
+
+    def test_upstream_library_from_exports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / 'libd3d9.dylib'
+            library.write_bytes(b'x')
+            for out, upstream in (('0 T _d3d9metal_init\n0 T _Direct3DCreate9\n', False),
+                                  ('0 T _Direct3DCreate9\n0 T _Direct3DCreate9Ex\n', True)):
+                with mock.patch.object(bench.subprocess, 'run',
+                                       return_value=mock.Mock(stdout=out, returncode=0)):
+                    self.assertIs(bench.upstream_library(library), upstream)
+            with mock.patch.object(bench.subprocess, 'run', side_effect=OSError):
+                self.assertTrue(bench.upstream_library(library))   # by name
+            self.assertFalse(bench.upstream_library(Path(tmp) / 'missing/libd3d9metal.dylib'))
+
+    def test_cold_prepare_removes_every_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'copy/d3d9metal-cache').mkdir(parents=True)
+            (tmp / 'mtld3d_shaders.bin').write_bytes(b'cache')
+            run = {'copy': str(tmp / 'copy'), 'copy_source': str(tmp), 'cold': True, 'video': {},
+                   'caches': [str(tmp / 'copy/d3d9metal-cache'), str(tmp / 'mtld3d_shaders.bin')]}
+            (tmp / 'run').mkdir()
+            bench.prepare(run, tmp / 'run')
+            self.assertFalse((tmp / 'copy/d3d9metal-cache').exists())
+            self.assertFalse((tmp / 'mtld3d_shaders.bin').exists())
 
     def test_default_dylib_order(self):
         config = {'d3d9metal_dylib': '/setup/libd3d9.dylib'}

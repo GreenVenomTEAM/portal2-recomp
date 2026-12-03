@@ -11,8 +11,9 @@ console (-condebug); the script waits for the end of the map load
 measures `--duration` seconds, then kills the game.
 
 Per run: average fps, frame-time p50/p95/p99, 1 % low, frames > 50/100 ms
-after the load (first round = cold application caches: mtld3d's
-d3d9metal-cache, togl's update/glshaders.cfg), time inside present,
+after the load (first round = cold application caches: the fork's
+d3d9metal-cache or upstream mtld3d's mtld3d_shaders.bin next to the binary,
+togl's update/glshaders.cfg), time inside present,
 CPU time per frame of the presenting thread and of the whole process
 (proc_pid_rusage: CPU time, cycles, instructions), memory footprint, load
 time; GPU time with --gpu-timing (perturbs the run, see STATUS.md).
@@ -228,6 +229,25 @@ def read_video(text):
 
 
 # ------------------------------------------------------------------ plan
+# Upstream mtld3d's shader cache, next to the host executable (no key moves it).
+UPSTREAM_CACHE = 'mtld3d_shaders.bin'
+
+
+def upstream_library(path):
+    """True for upstream mtld3d's libd3d9 (exports Direct3DCreate9, not
+    d3d9metal_init), as runtime/d3d9.c tells them apart; by file name
+    (libd3d9.dylib) when the exports cannot be read."""
+    path = Path(path)
+    if path.is_file():
+        try:
+            names = subprocess.run(['nm', '-gU', str(path)], capture_output=True, text=True, check=True).stdout.split()
+        except (OSError, subprocess.CalledProcessError):
+            names = []
+        if '_d3d9metal_init' in names: return False
+        if '_Direct3DCreate9' in names: return True
+    return path.name == 'libd3d9.dylib'
+
+
 def build_plan(args, config):
     width, height = (int(v) for v in args.size.lower().split('x'))
     renderers = [r.strip() for r in args.renderers.split(',') if r.strip()]
@@ -258,9 +278,15 @@ def build_plan(args, config):
                                      config.get('game_root', '<game_root>'), config.get('linux_root', '<linux_root>'),
                                      copy, game_args)
             cold = args.cold and round_index == 1
-            cache = copy / ('d3d9metal-cache' if renderer == 'd3d9' else 'update/glshaders.cfg')
+            if renderer == 'd3d9':
+                caches = [copy / 'd3d9metal-cache']
+                # Upstream ignores P2_D3D9_CACHE: its cache sits next to the executable.
+                if upstream_library(args.d3d9_dylib): caches.append(Path(args.binary).parent / UPSTREAM_CACHE)
+            else:
+                caches = [copy / 'update/glshaders.cfg']
             runs.append({'renderer': renderer, 'round': round_index, 'cold': cold, 'copy': str(copy),
-                         'copy_source': str(source), 'cache': str(cache), 'env': env, 'command': command,
+                         'copy_source': str(source), 'caches': [str(c) for c in caches], 'env': env,
+                         'command': command,
                          'video': video_settings(width, height, args.msaa, args.aniso)})
     return runs
 
@@ -276,7 +302,7 @@ def describe(runs, args, out, language_args):
         print(f'\n# round {run["round"]} {run["renderer"]}{" (cold caches)" if run["cold"] else ""}')
         if not Path(run['copy']).exists():
             print(f'copy user data (first use only): {run["copy_source"]} -> {run["copy"]}')
-        if run['cold']: print(f'remove: {run["cache"]}')
+        if run['cold']: print(f'remove: {", ".join(run["caches"])}')
         print(f'video.txt ({run["copy"]}/update/cfg/video.txt): ' +
               ', '.join(f'setting.{k}={v}' for k, v in run['video'].items()))
         print(f'truncate: {run["copy"]}/portal2/console.log')
@@ -331,9 +357,9 @@ def prepare(run, run_dir):
     copy = Path(run['copy'])
     if not copy.exists(): shutil.copytree(run['copy_source'], copy, symlinks=True)
     if run['cold']:
-        cache = Path(run['cache'])
-        if cache.is_dir(): shutil.rmtree(cache)
-        elif cache.exists(): cache.unlink()
+        for cache in map(Path, run['caches']):
+            if cache.is_dir(): shutil.rmtree(cache)
+            elif cache.exists(): cache.unlink()
     video = copy / 'update/cfg/video.txt'
     video.parent.mkdir(parents=True, exist_ok=True)
     before = video.read_text(errors='replace') if video.exists() else ''
