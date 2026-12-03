@@ -24,10 +24,13 @@ Mel's game data and its Linux binaries (two separate downloads):
    Wait for "Depot download complete". That depot only has `portal_stories/`:
    Mel also mounts `portal2/`, `portal2_dlc2/` and `platform/`, which a Steam
    install of Mel has. When they are missing, `setup.sh` takes them from your
-   Portal 2 game data (Steam install or depot 621): it builds
-   `deps/mel-game-root`, a folder of links to Mel's data and to those three
-   Portal 2 folders, and uses it as Mel's game folder. Portal 2's data is then
-   required.
+   Portal 2 game data (Steam install or depot 621), which is then required. It
+   makes a folder of links to Mel's data and to those three Portal 2 folders,
+   `~/Library/Application Support/Portal Stories Mel Natif/game-links`, which
+   the app reads. `config/local.json` keeps Mel's real folder (`game_root`)
+   beside it (`game_links`), and each `setup.sh` run makes the links again from
+   there: re-run it if you move Portal 2. Without `--game`, Mel is skipped with
+   a warning when Portal 2's data is not found.
 2. Open the Steam console and type `download_depot 317400 317404` (about 90 MB)
    for the Linux engine binaries. Wait for "Depot download complete".
 3. Tick Portal Stories Mel in the Natif Installer, or run

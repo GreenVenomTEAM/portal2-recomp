@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -194,24 +195,65 @@ class GameDetectionTests(unittest.TestCase):
         self.assertIn('has no portal2 portal2_dlc2 platform folder', result.stderr)
         self.assertIn('install Portal 2 with Steam', result.stderr)
 
-    def test_mel_root_links_its_data_and_portal2_shared_folders(self):
+    def mel_functions(self, call, *args):
+        """Runs `call` with setup.sh's Mel folder functions, against the fake home."""
+        text = (self.repo / 'setup.sh').read_text()
+        functions = ''.join(
+            re.search(rf'^{name}\(\) {{.*?^}}\n', text, re.M | re.S)[0]
+            for name in ('portal2_data_ready', 'mel_missing_dirs', 'portal2_data_dir', 'compose_mel_root',
+                         'mel_source_dir'))
+        script = ('set -euo pipefail\nMEL_SHARED_DIRS=(portal2 portal2_dlc2 platform)\n'
+                  'die() { echo "error: $*" >&2; exit 1; }\n'
+                  + re.search(r'^MEL_LINKS=.*\n', text, re.M)[0] +
+                  'config_get() { :; }\nfind_depot() { :; }\n' + functions + call + '\n')
+        env = dict(os.environ, HOME=str(self.home), STEAM_SUPPORT=str(self.steam))
+        return subprocess.run(['bash', '-c', script, 'mel', *map(str, args)], capture_output=True, text=True, env=env)
+
+    def test_mel_links_are_remade_from_the_real_folder(self):
         portal2 = self.install_portal2(depot=False)
         mel = self.install_mel(depot=False, data_depot_only=True)
-        functions = ''.join(
-            re.search(rf'^{name}\(\) {{.*?^}}\n', (self.repo / 'setup.sh').read_text(), re.M | re.S)[0]
-            for name in ('portal2_data_ready', 'mel_missing_dirs', 'portal2_data_dir', 'compose_mel_root'))
-        script = ('MEL_SHARED_DIRS=(portal2 portal2_dlc2 platform)\n'
-                  'config_get() { :; }\nfind_depot() { :; }\n' + functions +
-                  'compose_mel_root "$1"\n')
-        env = dict(os.environ, HOME=str(self.home), DEPS=str(self.tmp / 'deps'),
-                   STEAM_SUPPORT=str(self.steam))
-        result = subprocess.run(['bash', '-c', script, 'compose', str(mel)], capture_output=True, text=True, env=env)
+        links = self.home / 'Library/Application Support/Portal Stories Mel Natif/game-links'
+        result = self.mel_functions('compose_mel_root "$1"', mel)
         self.assertEqual(result.returncode, 0, result.stderr)
-        root = Path(result.stdout.strip())
-        self.assertEqual(root, self.tmp / 'deps/mel-game-root')
-        self.assertEqual(os.readlink(root / 'portal_stories'), str(mel / 'portal_stories'))
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
         for name in ('portal2', 'portal2_dlc2', 'platform'):
-            self.assertEqual(os.readlink(root / name), str(portal2 / name))
+            self.assertEqual(os.readlink(links / name), str(portal2 / name))
+        # A broken Portal 2 link, and a file that is not ours: only links are replaced.
+        (links / 'platform').unlink()
+        (links / 'platform').symlink_to(self.tmp / 'gone')
+        (links / 'note.txt').write_text('kept')
+        result = self.mel_functions('compose_mel_root "$1"', mel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(links / 'platform'), str(portal2 / 'platform'))
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
+        self.assertEqual((links / 'note.txt').read_text(), 'kept')
+        self.assertTrue((mel / 'portal_stories/gameinfo.txt').exists())
+        # Portal 2 gone: an error, and the existing links are left alone.
+        shutil.rmtree(portal2)
+        self.assertEqual(self.mel_functions('compose_mel_root "$1"', mel).returncode, 1)
+        self.assertEqual(os.readlink(links / 'portal_stories'), str(mel / 'portal_stories'))
+
+    def test_a_folder_of_links_in_the_config_leads_back_to_mel(self):
+        # An earlier version of setup.sh recorded deps/mel-game-root as game_root.
+        self.install_portal2(depot=False)
+        mel = self.install_mel(data_depot_only=True)
+        old = self.repo / 'deps/mel-game-root'
+        old.mkdir(parents=True)
+        (old / 'portal_stories').symlink_to(mel / 'portal_stories')
+        (old / 'platform').symlink_to(self.tmp / 'gone')
+        self.assertEqual(self.mel_functions('mel_source_dir "$1"', old).stdout.strip(), str(mel))
+        self.assertEqual(self.mel_functions('mel_source_dir "$1"', mel).stdout.strip(), str(mel))
+        result = self.detect('--game', 'mel', config={'games': {'mel': {'game_root': str(old)}}})
+        self.assert_builds(result, 'mel')
+        self.assertIn(f'game data:      {mel}\n', result.stdout)
+
+    def test_mel_without_portal2_data_does_not_stop_hl2(self):
+        self.install_hl2()
+        self.install_mel(data_depot_only=True)
+        result = self.detect()
+        self.assert_builds(result, 'hl2')
+        self.assertIn('Portal Stories: Mel skipped', result.stderr)
+        self.assertIn('Install Portal 2 with Steam', result.stderr)
 
     def test_debian_libraries_fall_back_to_the_next_mirror(self):
         # Fake .deb packages served from a local folder: the first URL is missing,
@@ -449,6 +491,17 @@ class SetupConfigTests(unittest.TestCase):
         config = self.write_config(None, '', *both)
         self.assertNotIn('ios_bundle_id', config)
         self.assertNotIn('ios_bundle_id', config['games']['hl2'])
+
+
+    def test_mel_keeps_its_real_folder_beside_its_links(self):
+        mel = ('mel', '/mel', '/mell', '/mel.dylib')
+        with mock.patch.dict(os.environ, {'P2_SETUP_MEL_LINKS': '/links'}):
+            config = self.write_config(None, '', *mel)
+        self.assertEqual((config['games']['mel']['game_root'], config['games']['mel']['game_links']), ('/mel', '/links'))
+        # Complete Mel folder later on: no links any more.
+        with mock.patch.dict(os.environ, {'P2_SETUP_MEL_LINKS': ''}):
+            config = self.write_config(config, '', *mel)
+        self.assertNotIn('game_links', config['games']['mel'])
 
 
 class SetupDeviceTests(unittest.TestCase):

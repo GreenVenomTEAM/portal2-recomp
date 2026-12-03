@@ -219,18 +219,32 @@ portal2_data_dir() {  # -> Portal 2 game data folder, empty when not found
     done
     return 0
 }
-compose_mel_root() {  # Mel folder -> folder of links: Mel's entries, plus Portal 2's missing shared folders
-    local mel="$1" portal2 root entry d
+mel_shared_ready() {  # Mel folder -> 0 when its shared folders are there or can come from Portal 2
+    [ -z "$(mel_missing_dirs "$1")" ] || [ -n "$(portal2_data_dir)" ]
+}
+# Folder of links that the app reads: Mel's own entries plus Portal 2's. It is
+# always made again from Mel's real folder, the one config/local.json records
+# as game_root; this one is its game_links. It is kept with the app's data, not
+# in deps/: the installed app needs it even once the build folder is removed.
+MEL_LINKS="$HOME/Library/Application Support/Portal Stories Mel Natif/game-links"
+compose_mel_root() {  # Mel folder -> fills MEL_LINKS
+    local mel="$1" portal2 entry d
     portal2="$(portal2_data_dir)"
-    root="$DEPS/mel-game-root"
-    rm -rf "$root"; mkdir -p "$root"
+    [ -n "$portal2" ] || die "Portal 2's game data was not found: $mel needs its $(mel_missing_dirs "$mel" | tr '\n' ' ')"
+    mkdir -p "$MEL_LINKS"
+    find "$MEL_LINKS" -mindepth 1 -maxdepth 1 -type l -delete   # links only, never game data
     for entry in "$mel"/*; do
-        [ -e "$entry" ] && ln -s "$entry" "$root/$(basename "$entry")"
+        [ -e "$entry" ] && ln -s "$entry" "$MEL_LINKS/$(basename "$entry")"
     done
     for d in $(mel_missing_dirs "$mel"); do
-        ln -s "$portal2/$d" "$root/$d"
+        ln -s "$portal2/$d" "$MEL_LINKS/$d"
     done
-    (cd "$root" && pwd)
+}
+mel_source_dir() {  # configured Mel folder -> the real one, if it is a folder of links made by setup.sh
+    case "$1" in
+        */mel-game-root|*/game-links) [ -L "$1/portal_stories" ] && { dirname "$(readlink "$1/portal_stories")"; return 0; } ;;
+    esac
+    echo "$1"
 }
 
 locate() {  # game id [game folder [Linux folder]] -> FOUND_GAME FOUND_LINUX (empty when not found)
@@ -280,7 +294,7 @@ locate() {  # game id [game folder [Linux folder]] -> FOUND_GAME FOUND_LINUX (em
         fi
     else   # mel: Steam install or data depot 317401, Linux binaries from depot 317404
         if [ -z "$FOUND_GAME" ]; then
-            for c in "$(config_get mel game_root)" "$STEAM_SUPPORT/steamapps/common/Portal Stories Mel" "$(find_depot 317400 317401)"; do
+            for c in "$(mel_source_dir "$(config_get mel game_root)")" "$STEAM_SUPPORT/steamapps/common/Portal Stories Mel" "$(find_depot 317400 317401)"; do
                 [ -n "$c" ] && [ -f "$c/portal_stories/gameinfo.txt" ] && [ -f "$c/portal_stories/bin/server.so" ] \
                     && { FOUND_GAME="$c"; break; }
             done
@@ -370,7 +384,7 @@ check_game() {  # game id -> dies unless FOUND_GAME and FOUND_LINUX are that gam
   'Depot download complete', then re-run."
         [ -f "$FOUND_GAME/portal_stories/gameinfo.txt" ] && [ -f "$FOUND_GAME/portal_stories/bin/server.so" ] \
             || die "$FOUND_GAME does not look like Portal Stories: Mel (needs portal_stories/gameinfo.txt and portal_stories/bin/server.so)"
-        if [ -n "$(mel_missing_dirs "$FOUND_GAME")" ] && [ -z "$(portal2_data_dir)" ]; then
+        if ! mel_shared_ready "$FOUND_GAME"; then
             die "$FOUND_GAME has no $(mel_missing_dirs "$FOUND_GAME" | tr '\n' ' ')folder (data depot 317401 only has portal_stories/).
   Mel takes them from Portal 2: install Portal 2 with Steam (or download_depot 620 621), or install
   Portal Stories: Mel with Steam, then re-run."
@@ -406,7 +420,8 @@ if [ ${#WANTED[@]} -gt 0 ]; then
 else
     for id in portal2 hl2 portal1 mel; do
         locate "$id"
-        if [ -n "$FOUND_GAME" ] && [ -n "$FOUND_LINUX" ] && { [ "$id" != portal2 ] || portal2_data_ready "$FOUND_GAME"; }; then
+        if [ -n "$FOUND_GAME" ] && [ -n "$FOUND_LINUX" ] && { [ "$id" != portal2 ] || portal2_data_ready "$FOUND_GAME"; } \
+            && { [ "$id" != mel ] || mel_shared_ready "$FOUND_GAME"; }; then
             check_game "$id"
             SELECTED+=("$id"); GAME_DIRS+=("$FOUND_GAME"); LINUX_DIRS+=("$FOUND_LINUX")
         elif [ -n "$FOUND_GAME" ]; then
@@ -434,6 +449,9 @@ for id in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
     if [ "$id" = portal2 ] && ! portal2_data_ready "$FOUND_GAME"; then
         SKIPPED_NOTE="Portal 2 skipped: incomplete game data in $FOUND_GAME (check portal2_dlc2/scripts/editoritems.txt).
   Restore the Steam game data or download_depot 620 621, then re-run."
+    elif [ "$id" = mel ] && ! mel_shared_ready "$FOUND_GAME"; then
+        SKIPPED_NOTE="Portal Stories: Mel skipped: $FOUND_GAME has no $(mel_missing_dirs "$FOUND_GAME" | tr '\n' ' ')folder and Portal 2's
+  game data was not found. Install Portal 2 with Steam (or download_depot 620 621), then re-run."
     else
         SKIPPED_NOTE="$TITLE is installed but its Linux binaries were not found: to add it, type
   download_depot $APPID $LINUX_DEPOT in the Steam console (open steam://open/console), then re-run."
@@ -441,13 +459,15 @@ for id in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
     warn "$SKIPPED_NOTE"
 done
 IOS_SELECTED=()
+MEL_LINKS_USED=""
 for i in "${!SELECTED[@]}"; do
     if [ "${SELECTED[$i]}" = mel ] && [ -n "$(mel_missing_dirs "${GAME_DIRS[$i]}")" ]; then
         missing="$(mel_missing_dirs "${GAME_DIRS[$i]}" | tr '\n' ' ')"
         echo "  ${missing}from Portal 2: $(portal2_data_dir)"
         if [ $DETECT = 0 ]; then
-            GAME_DIRS[$i]="$(compose_mel_root "${GAME_DIRS[$i]}")"
-            echo "  game data (Mel + Portal 2 links): ${GAME_DIRS[$i]}"
+            compose_mel_root "${GAME_DIRS[$i]}"
+            MEL_LINKS_USED="$MEL_LINKS"
+            echo "  links to Mel and Portal 2: $MEL_LINKS"
         fi
     fi
 done
@@ -695,7 +715,7 @@ step "Writing config/local.json"
 mkdir -p "$REPO/config"
 GAME_ARGS=()
 for i in "${!SELECTED[@]}"; do GAME_ARGS+=("${SELECTED[$i]}" "${GAME_DIRS[$i]}" "${LINUX_DIRS[$i]}" "${DYLIBS[$i]}"); done
-export P2_SETUP_SYSTEM_LIB_DIR="$SYSTEM_LIB_DIR"
+export P2_SETUP_SYSTEM_LIB_DIR="$SYSTEM_LIB_DIR" P2_SETUP_MEL_LINKS="$MEL_LINKS_USED"
 python3 - "$REPO/tools" "$CONFIG" "$TEAM" "$D3D9METAL" "$D3D9METAL_IOS" "$METAL_OFF" "$HOST_PREFIX" "${GAME_ARGS[@]}" <<'EOF'
 import json, os, sys
 from pathlib import Path
@@ -739,6 +759,10 @@ for i in range(0, len(game_args), 4):
     sys_lib_dir = os.environ.get('P2_SETUP_SYSTEM_LIB_DIR')
     if sys_lib_dir and games.GAMES[name].get('system_libs'):
         target['system_lib_dir'] = os.path.normpath(sys_lib_dir)
+    if name == 'mel':   # folder of links to Mel and Portal 2, when Mel's own folder lacks some
+        links = os.environ.get('P2_SETUP_MEL_LINKS')
+        if links: target['game_links'] = links
+        else: target.pop('game_links', None)
     target.setdefault('steam_appid', games.GAMES[name]['steam_appid'])
     target.setdefault('depot_id', games.GAMES[name]['depot_id'])
     if not known:   # each game its own folder (tools/localconfig.py)
