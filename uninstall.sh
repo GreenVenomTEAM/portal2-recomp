@@ -135,17 +135,31 @@ for id in "${GAME_IDS[@]}"; do
     [ -e "$LOG" ] && echo "  $LOG"
     [ ${#SAVES[@]} -gt 0 ] && echo "  Saves and settings (kept unless you say yes below):"
     for s in ${SAVES[@]+"${SAVES[@]}"}; do echo "    $s ($(size "$s"))"; done
+    APP_KEPT=0
     if [ ${#APPS[@]} -gt 0 ] || [ -e "$LOG" ]; then
         if ask "Move $NAME.app and its log to the Trash?"; then
             for a in ${APPS[@]+"${APPS[@]}"}; do trash "$a"; done
             [ -e "$LOG" ] && trash "$LOG"
+            # Mel's folder of links to its game data (setup.sh): the app's, not saves.
+            [ -e "$SUPPORT/game-links" ] && trash "$SUPPORT/game-links"
         else
             echo "app kept"
+            [ ${#APPS[@]} -gt 0 ] && APP_KEPT=1
         fi
     fi
     if [ ${#SAVES[@]} -gt 0 ]; then
         if ask "Also move your $NAME saves and settings to the Trash?"; then
-            for s in "${SAVES[@]}"; do trash "$s"; done
+            for s in "${SAVES[@]}"; do
+                if [ "$s" = "$SUPPORT" ] && [ $APP_KEPT = 1 ] && [ -e "$SUPPORT/game-links" ]; then
+                    # The kept app reads its game data through game-links: keep them.
+                    aside="$(mktemp -d "$SUPPORT_ROOT/.game-links.XXXXXX")"
+                    mv "$SUPPORT/game-links" "$aside/"
+                    trash "$s"
+                    mkdir -p "$SUPPORT" && mv "$aside/game-links" "$SUPPORT/" && rmdir "$aside"
+                else
+                    trash "$s"
+                fi
+            done
         else
             echo "saves kept"
         fi
