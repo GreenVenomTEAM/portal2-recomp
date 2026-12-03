@@ -179,9 +179,10 @@ Terminal instead of the installer, iPhone, and the details:
     depot folder has no Steam Cloud saves: your progress from Steam needs
     the Steam install);
   - the Linux binaries: `download_depot 400 404` (about 150 MB).
-- Optional: Rust 1.100 or newer from [rustup](https://rustup.rs) builds the
-  Metal renderer from source instead of using the prebuilt one; the iPhone
-  app needs it for Metal (Homebrew's `rust` has no iOS target).
+- Optional: Rust from [rustup](https://rustup.rs) (1.100 or newer on macOS
+  26, else 1.99) builds the Metal renderer from source instead of using the
+  prebuilt one; the iPhone app needs it (1.99 or newer) for Metal
+  (Homebrew's `rust` has no iOS target).
 - For iPhone: Xcode with your Apple ID (a free account works),
   `brew install xcodegen cmake ninja`, an iPhone on iOS 17 or newer
   connected by cable with Developer Mode on, and about 12 GB free on it.
@@ -288,15 +289,16 @@ image of OpenGL on iPhone.
   minute) from a pinned commit of upstream
   [mtld3d](https://github.com/athei/mtld3d). It needs macOS 26 or newer;
   on older macOS, `setup.sh` builds the fork's `libd3d9metal` instead (see
-  iPhone). Without Rust it uses the prebuilt library of the host libraries
-  download when it comes from one of these pinned commits (today's download
-  holds the fork's `libd3d9metal`); if neither works, the game uses OpenGL.
+  iPhone). Without Rust, or if the build fails, it uses the prebuilt
+  library of the host libraries download when it comes from one of these
+  pinned commits (today's download holds only the fork's `libd3d9metal`;
+  later ones hold both); if neither works, the game uses OpenGL.
   If the build fails, a library built by an earlier run is kept as long as
   its file still exists; otherwise OpenGL. `P2_NO_METAL=1 ./setup.sh` skips
   it.
 - iPhone: `setup.sh --ios` builds `libd3d9metal` from a pinned commit of
   [a fork of mtld3d](https://github.com/kanapitsas/mtld3d/tree/feat/native-host)
-  (upstream has no iOS build); this needs Rust.
+  (upstream has no iOS build); this needs Rust 1.99 or newer.
 - The end of `setup.sh` tells which renderer the Mac app and the iPhone app
   use. The iPhone library is built separately and can still fall back to
   OpenGL.

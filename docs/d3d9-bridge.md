@@ -47,10 +47,13 @@ cd deps/mtld3d/windows && env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 \
 
 On older macOS, and for the iPhone app (`--ios`), it fetches the fork's
 native host branch (`MTLD3D_FORK_REV`) into `deps/mtld3d-native` and builds
-`libd3d9metal`. Without Rust, it uses the prebuilt library from the
-host-library download when that was built from one of those two commits
-(the published `host-deps-1` holds the fork's `libd3d9metal`; upstream's
-`libd3d9` only on macOS 26 and newer). It records the library in `config/local.json`
+`libd3d9metal` (Rust 1.99+ is enough for the fork). Without Rust, or when
+the macOS library could not be fetched or built, it uses the prebuilt
+library from the host-library download when that was built from one of
+those two commits: upstream's `libd3d9` on macOS 26 and newer, else the
+fork's `libd3d9metal` (the published `host-deps-1` holds only the fork's;
+`tools/build_host_deps.sh` now puts both in, with `mtld3d_rev` and
+`mtld3d_fork_rev` in the manifest). It records the library in `config/local.json`
 (`d3d9metal_dylib`) and bundles it into the app under its own name;
 `P2_NO_METAL=1` skips it.
 By hand, follow the [manual build](usage.md#manual-build) after setting

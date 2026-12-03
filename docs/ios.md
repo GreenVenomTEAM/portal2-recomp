@@ -18,7 +18,7 @@ is about 20–25 % faster than OpenGL on an iPhone 15 Pro Max
 the gl4es path.
 
 `./setup.sh --ios` builds the fork at a pinned commit (`MTLD3D_FORK_REV`, in
-`deps/mtld3d-native`) and links the library when Rust 1.100+ from rustup is
+`deps/mtld3d-native`) and links the library when Rust 1.99+ from rustup is
 installed (Homebrew's `rust` has no iOS target; the app then uses OpenGL). By hand:
 
 ```sh

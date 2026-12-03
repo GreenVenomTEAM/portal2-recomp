@@ -303,13 +303,14 @@ Host faults are translated into a guest address plus a guest stack.
 Maintainer steps; users never need them.
 
 1. **Host libraries**, when a version in `tools/build_host_deps.sh` or
-   `MTLD3D_REV` in `setup.sh` changes: bump `BUNDLE_VERSION`, run
+   `MTLD3D_REV` or `MTLD3D_FORK_REV` in `setup.sh` changes: bump `BUNDLE_VERSION`, run
    `tools/build_host_deps.sh` (needs `cmake`, `ninja`, `pkg-config`, Rust 1.100+;
    meson goes in a venv), upload `p2-host-deps-<n>-macos-arm64.tar.xz` to a
    release tagged `host-deps-<n>`, then set `HOST_DEPS_NAME`,
    `HOST_DEPS_URL` and `HOST_DEPS_SHA256` in `setup.sh`. The script checks
    that every library is relocatable (`@rpath`), targets macOS 13 (upstream
-   mtld3d's `libd3d9`: macOS 26, upstream's own target) and holds no path of
+   mtld3d's `libd3d9`: macOS 26, upstream's own target; the fork's
+   `libd3d9metal` stays beside it for older macOS) and holds no path of
    the build machine. Sources and checksums are Homebrew's.
 2. **Signing, once per Mac**: a "Developer ID Application" certificate in
    the keychain (Xcode > Settings > Accounts > your team > Manage
