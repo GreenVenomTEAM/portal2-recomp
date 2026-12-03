@@ -479,10 +479,10 @@ prebuilt_d3d9metal() {
     rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mtld3d_rev") or "")' "$HOST_DEPS/manifest.json") || return 1
     if [ "$rev" = "$MTLD3D_REV" ] && [ $MAC_UPSTREAM = 1 ] && [ -f "$HOST_DEPS/lib/libd3d9.dylib" ]; then
         D3D9METAL="$HOST_DEPS/lib/libd3d9.dylib"
-        echo "Metal renderer: prebuilt libd3d9 (upstream mtld3d ${rev:0:10}; Rust not found)"
+        echo "Metal renderer: prebuilt libd3d9 (upstream mtld3d ${rev:0:10})"
     elif [ "$rev" = "$MTLD3D_FORK_REV" ] && [ -f "$HOST_DEPS/lib/libd3d9metal.dylib" ]; then
         D3D9METAL="$HOST_DEPS/lib/libd3d9metal.dylib"
-        echo "Metal renderer: prebuilt libd3d9metal (mtld3d fork ${rev:0:10}; Rust not found)"
+        echo "Metal renderer: prebuilt libd3d9metal (mtld3d fork ${rev:0:10})"
     else
         return 1
     fi
@@ -535,7 +535,12 @@ build_d3d9metal() {
         if ! fetch_src "$METAL_SRC" "$MTLD3D_URL" "$MTLD3D_REV"; then
             warn "could not get mtld3d from $MTLD3D_URL: the game will use OpenGL"
         elif ! build_upstream_d3d9; then
-            warn "libd3d9 did not build (mtld3d needs Rust 1.100 or newer: rustup update): the game will use OpenGL"
+            # Most often Rust older than 1.100: the bundle's library still gives Metal.
+            if prebuilt_d3d9metal; then
+                warn "libd3d9 did not build (mtld3d needs Rust 1.100 or newer: rustup update): using the prebuilt library"
+            else
+                warn "libd3d9 did not build (mtld3d needs Rust 1.100 or newer: rustup update): the game will use OpenGL"
+            fi
         fi
     fi
     [ $MAC_UPSTREAM = 1 ] && [ $IOS = 0 ] && return 0
