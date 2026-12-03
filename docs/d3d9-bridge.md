@@ -6,18 +6,20 @@ selected with `-vulkan`, which expects DXVK (`libdxvk_d3d9.so`). Its only
 graphics imports are `Direct3DCreate9` (Portal 2) and `Direct3DCreate9Ex`
 (Half-Life 2). Instead of recompiling DXVK, the runtime forwards the guest's
 Direct3D 9 COM calls to a **native arm64 Direct3D 9 implementation**,
-`libd3d9metal.dylib`, built separately (from mtld3d). It is the default
+`libd3d9.dylib` (or `libd3d9metal.dylib`), built separately (from mtld3d). It is the default
 renderer whenever that library is found and initializes; without it
 everything stays on OpenGL.
 
 The library is [mtld3d](https://github.com/athei/mtld3d) (zlib licence) by
 Alexander Theissen, built without Wine. The bridge takes two builds of it,
 told apart by their exports when the library is loaded (see
-[Two library ABIs](#two-library-abis)): the fork's `libd3d9metal.dylib`
-(a native host linkage with a host table, see
-[athei/mtld3d#1193](https://github.com/athei/mtld3d/issues/1193)), which
-setup.sh builds and the apps ship, and upstream's own native
-`libd3d9.dylib` (macOS only).
+[Two library ABIs](#two-library-abis)): upstream's own native
+`libd3d9.dylib` (macOS 26 and newer only), which setup.sh builds and the Mac
+app ships, and the fork's `libd3d9metal.dylib` (a native host linkage with a
+host table, see
+[athei/mtld3d#1193](https://github.com/athei/mtld3d/issues/1193)), which the
+iPhone app links, and the Mac app uses on older macOS or from today's
+prebuilt download.
 Designed on 29 October 2026, in game since 30 October. On macOS
 (laser_over_goo, 2560×1440, MSAA 4, `tools/bench_renderer.py`) it ran at
 **122 fps against 81** for OpenGL, and the map loaded in 13 s instead of 25 s;
@@ -30,18 +32,34 @@ from different host threads.
 
 ## Using it
 
-`./setup.sh` does all of this. With Rust installed, it fetches a pinned
-commit of the mtld3d native host branch into `deps/mtld3d-native` and builds
-`libd3d9metal`; without Rust, it uses the prebuilt library of the same commit
-from the host-library download. It records the library in `config/local.json`
-(`d3d9metal_dylib`) and bundles it into the app; `P2_NO_METAL=1` skips it.
+`./setup.sh` does all of this. With Rust 1.100+ installed, on macOS 26 and
+newer, it fetches a pinned commit of upstream mtld3d main (`MTLD3D_REV`) into
+`deps/mtld3d` and builds `libd3d9.dylib` as upstream's `make native-d3d
+PROD=1` does:
+
+```sh
+cd deps/mtld3d/windows && env -u MTLD3D_PERF MTLD3D_NATIVE_D3D=1 \
+    CARGO_TARGET_DIR=target/native CFLAGS=-DNDEBUG CXXFLAGS=-DNDEBUG \
+    cargo rustc --profile production -p d3d9 --target aarch64-apple-darwin \
+    -- -C link-arg=-Wl,-install_name,@rpath/libd3d9.dylib
+# -> target/native/aarch64-apple-darwin/production/libd3d9.dylib
+```
+
+On older macOS, and for the iPhone app (`--ios`), it fetches the fork's
+native host branch (`MTLD3D_FORK_REV`) into `deps/mtld3d-native` and builds
+`libd3d9metal`. Without Rust, it uses the prebuilt library from the
+host-library download when that was built from one of those two commits
+(the published `host-deps-1` holds the fork's `libd3d9metal`; upstream's
+`libd3d9` only on macOS 26 and newer). It records the library in `config/local.json`
+(`d3d9metal_dylib`) and bundles it into the app under its own name;
+`P2_NO_METAL=1` skips it.
 By hand, follow the [manual build](usage.md#manual-build) after setting
-`d3d9metal_dylib` (or `P2_D3D9METAL=/path/to/libd3d9metal.dylib` on
+`d3d9metal_dylib` (or `P2_D3D9METAL=/path/to/libd3d9.dylib` on
 `run_game.py`): `gameprep.py` prepares `shaderapivk.so`, which shifts the
 module bases, so a full `build_game.py` follows it.
 
 - By default the runtime loads and initializes the library
-  (`d3d9metal_init`) before the game starts and adds `-vulkan` only if that
+  (`d3d9metal_init` for the fork) before the game starts and adds `-vulkan` only if that
   succeeds; otherwise the game stays on OpenGL and the log says why.
   `P2_RENDERER=opengl` forces OpenGL; `P2_RENDERER=d3d9` (or `metal`) makes a
   missing library an explicit message. A library that fails to load prints
@@ -53,9 +71,9 @@ module bases, so a full `build_game.py` follows it.
   (macOS app), `<exe>/Frameworks/` (iOS app), `<exe>/libd3d9metal.dylib`
   (e.g. `build/`), then `libd3d9.dylib` in the same three directories.
   `P2_D3D9METAL` may name either build. `tools/make_app.py` copies it into the app's
-  `Contents/Frameworks` when `config/local.json` has
-  `"d3d9metal_dylib": "/path/to/libd3d9metal.dylib"` (it links only system
-  frameworks).
+  `Contents/Frameworks`, under its own name, when `config/local.json` has
+  `"d3d9metal_dylib": "/path/to/libd3d9.dylib"` (it links only system
+  frameworks), and removes a library of the other name.
 - From the app: the bundled library is used by default; `P2_RENDERER=opengl
   ~/"Applications/Portal 2 Natif.app/Contents/MacOS/launcher"` forces OpenGL
   (`Half-Life 2 Natif.app` likewise).

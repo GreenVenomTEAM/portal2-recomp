@@ -49,7 +49,7 @@ owns Half-Life 2, then open the app.
 
 - Saves and settings: `~/Library/Application Support/Half-Life 2 Natif/userdata`.
 - Log: `~/Library/Logs/HalfLife2Natif.log`.
-- Renderer: **Metal** when `libd3d9metal` is there, as for Portal 2. To force
+- Renderer: **Metal** when the Metal library is there, as for Portal 2. To force
   OpenGL: `open --env P2_RENDERER=opengl -a "Half-Life 2 Natif"`.
 - `./uninstall.sh` offers to remove the HL2 app and, if you confirm, its
   saves, with separate questions for Portal 2's.
@@ -71,7 +71,7 @@ owns Half-Life 2, then open the app.
 - **Renderer**: HL2's `shaderapivk.so` creates Direct3D through
   `Direct3DCreate9Ex` and has no fallback, so the D3D9 bridge also covers
   `IDirect3D9Ex`, `IDirect3DDevice9Ex` and `IDirect3DSwapChain9Ex`
-  ([d3d9-bridge.md](d3d9-bridge.md)). Without `libd3d9metal`, the game uses
+  ([d3d9-bridge.md](d3d9-bridge.md)). Without the Metal library, the game uses
   OpenGL (togl); the runtime then adds `-gl_disablesamplerobjects`, because
   macOS's legacy OpenGL context has no sampler objects and HL2's togl would
   otherwise lose all texture filtering.
