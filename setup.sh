@@ -151,6 +151,14 @@ config_get() {  # [game id] key -> value from config/local.json for that game (t
 print(localconfig.game_config(localconfig.load(sys.argv[2]), sys.argv[3]).get(sys.argv[4]) or "")' \
         "$REPO/tools" "$CONFIG" "$id" "$1"
 }
+config_game_root() {  # game id -> the game folder config/local.json keeps (game_links does not stand for it)
+    [ -f "$CONFIG" ] || return 0
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import localconfig
+config = localconfig.migrate(localconfig.load(sys.argv[2]))
+section = (config.get("games") or {}).get(sys.argv[3])
+if isinstance(section, dict): section.pop("game_links", None)
+print(localconfig.game_config(config, sys.argv[3]).get("game_root") or "")' "$REPO/tools" "$CONFIG" "$1"
+}
 find_depot() {  # app id, depot id -> folder written by the Steam console's download_depot
     [ -d "$STEAM_SUPPORT" ] && [ -n "$2" ] || return 0
     find "$STEAM_SUPPORT" -maxdepth 9 -type d -path "*/content/app_$1/depot_$2" 2>/dev/null | head -1
@@ -304,7 +312,7 @@ locate() {  # game id [game folder [Linux folder]] -> FOUND_GAME FOUND_LINUX (em
         fi
     else   # mel: Steam install or data depot 317401, Linux binaries from depot 317404
         if [ -z "$FOUND_GAME" ]; then
-            for c in "$(mel_source_dir "$(config_get mel game_root)")" "$STEAM_SUPPORT/steamapps/common/Portal Stories Mel" "$(find_depot 317400 317401)"; do
+            for c in "$(mel_source_dir "$(config_game_root mel)")" "$STEAM_SUPPORT/steamapps/common/Portal Stories Mel" "$(find_depot 317400 317401)"; do
                 [ -n "$c" ] && [ -f "$c/portal_stories/gameinfo.txt" ] && [ -f "$c/portal_stories/bin/server.so" ] \
                     && { FOUND_GAME="$c"; break; }
             done
