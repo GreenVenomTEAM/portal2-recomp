@@ -51,9 +51,9 @@ native host branch (`MTLD3D_FORK_REV`) into `deps/mtld3d-native` and builds
 the macOS library could not be fetched or built, it uses the prebuilt
 library from the host-library download when that was built from one of
 those two commits: upstream's `libd3d9` on macOS 26 and newer, else the
-fork's `libd3d9metal` (the published `host-deps-1` holds only the fork's;
-`tools/build_host_deps.sh` now puts both in, with `mtld3d_rev` and
-`mtld3d_fork_rev` in the manifest). It records the library in `config/local.json`
+fork's `libd3d9metal` (`host-deps-2` holds both, with `mtld3d_rev` and
+`mtld3d_fork_rev` in its manifest; the older `host-deps-1` held only the
+fork's). It records the library in `config/local.json`
 (`d3d9metal_dylib`) and bundles it into the app under its own name;
 `P2_NO_METAL=1` skips it.
 By hand, follow the [manual build](usage.md#manual-build) after setting
