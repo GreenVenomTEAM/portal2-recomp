@@ -436,8 +436,14 @@ host_deps_complete() {
              lib/libSDL2.dylib lib/libSDL3.dylib lib/libfreetype.dylib lib/libfontconfig.dylib; do
         [ -e "$HOST_DEPS/$f" ] || return 1
     done
-    # Upstream's libd3d9 or, in host-deps-1, the fork's libd3d9metal.
-    [ -e "$HOST_DEPS/lib/libd3d9.dylib" ] || [ -e "$HOST_DEPS/lib/libd3d9metal.dylib" ]
+    # The Metal libraries the manifest says the bundle holds: from bundle 2
+    # (mtld3d_fork_rev), upstream's libd3d9 and the fork's libd3d9metal;
+    # host-deps-1 (mtld3d_rev only), the fork's libd3d9metal.
+    for f in $(python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))
+print("lib/libd3d9metal.dylib", "lib/libd3d9.dylib" if m.get("mtld3d_fork_rev") else "")' \
+            "$HOST_DEPS/manifest.json" 2>/dev/null || echo "lib/manifest-unreadable"); do
+        [ -e "$HOST_DEPS/$f" ] || return 1
+    done
 }
 fetch_host_deps() {
     host_deps_complete && return 0
