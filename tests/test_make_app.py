@@ -160,16 +160,36 @@ class MakeAppTests(unittest.TestCase):
 
     def test_d3d9metal_bundled_only_when_configured(self):
         frameworks = self.run_main() / 'Contents/Frameworks'
+        self.assertFalse((frameworks / 'libd3d9.dylib').exists())
         self.assertFalse((frameworks / 'libd3d9metal.dylib').exists())
-        library = self.tmp / 'mtld3d/libd3d9metal.dylib'
+        library = self.tmp / 'mtld3d/libd3d9.dylib'
         library.parent.mkdir()
         library.write_bytes(b'metal')
         self.config['d3d9metal_dylib'] = str(library)
         frameworks = self.run_main() / 'Contents/Frameworks'
-        self.assertEqual((frameworks / 'libd3d9metal.dylib').read_bytes(), b'metal')
+        self.assertEqual((frameworks / 'libd3d9.dylib').read_bytes(), b'metal')
+        self.assertFalse((frameworks / 'libd3d9metal.dylib').exists())
         library.unlink()
         with self.assertRaises(SystemExit):
             self.run_main()
+
+    def test_d3d9metal_keeps_its_name_and_drops_the_other(self):
+        app = self.tmp / 'Some.app'
+        frameworks = app / 'Contents/Frameworks'
+        frameworks.mkdir(parents=True)
+        for name, data in (('libd3d9.dylib', b'upstream'), ('libd3d9metal.dylib', b'fork')):
+            (self.tmp / name).write_bytes(data)
+        (frameworks / 'libd3d9.dylib').write_bytes(b'stale')
+        make_app.bundle_d3d9metal(app, {'d3d9metal_dylib': str(self.tmp / 'libd3d9metal.dylib')})
+        self.assertEqual(sorted(p.name for p in frameworks.iterdir()), ['libd3d9metal.dylib'])
+        self.assertEqual((frameworks / 'libd3d9metal.dylib').read_bytes(), b'fork')
+        make_app.bundle_d3d9metal(app, {'d3d9metal_dylib': str(self.tmp / 'libd3d9.dylib')})
+        self.assertEqual(sorted(p.name for p in frameworks.iterdir()), ['libd3d9.dylib'])
+        self.assertEqual((frameworks / 'libd3d9.dylib').read_bytes(), b'upstream')
+        other = self.tmp / 'custom.dylib'
+        other.write_bytes(b'custom')
+        make_app.bundle_d3d9metal(app, {'d3d9metal_dylib': str(other)})
+        self.assertEqual(sorted(p.name for p in frameworks.iterdir()), ['libd3d9metal.dylib'])
 
     def test_portal2_app_identity_unchanged(self):
         app = self.run_main()

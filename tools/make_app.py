@@ -207,15 +207,26 @@ def bundle_steam_api(app, config):
     shutil.copy(source, frameworks / 'libsteam_api.dylib')
 
 
+# The runtime looks for libd3d9metal.dylib (the fork's ABI) before libd3d9.dylib
+# (upstream's) and tells them apart by their exports (runtime/d3d9.c).
+D3D9_LIBRARY_NAMES = ('libd3d9metal.dylib', 'libd3d9.dylib')
+
+
 def bundle_d3d9metal(app, config):
-    """Copy the configured libd3d9metal.dylib (native Direct3D 9 renderer,
-    dlopen'ed from Frameworks/, the default renderer); nothing without the key."""
+    """Copy the configured Metal library (native Direct3D 9 renderer, dlopen'ed
+    from Frameworks/, the default renderer) under its own name: upstream's
+    libd3d9.dylib or the fork's libd3d9metal.dylib (any other name is copied as
+    libd3d9metal.dylib, the first one looked up). The other name is removed, so
+    a stale library cannot win the lookup. Nothing without the key."""
     if not config.get('d3d9metal_dylib'): return
     source = Path(config['d3d9metal_dylib']).expanduser()
     if not source.is_file(): sys.exit(f'make_app: d3d9metal_dylib {source} not found')
+    name = source.name if source.name in D3D9_LIBRARY_NAMES else D3D9_LIBRARY_NAMES[0]
     frameworks = app / 'Contents/Frameworks'
     frameworks.mkdir(parents=True, exist_ok=True)
-    shutil.copy(source, frameworks / 'libd3d9metal.dylib')
+    for other in D3D9_LIBRARY_NAMES:
+        if other != name: (frameworks / other).unlink(missing_ok=True)
+    shutil.copy(source, frameworks / name)
 
 
 def sign_app(app):
