@@ -81,6 +81,12 @@ int rt_sdl_event_is_sdl2(uint32_t type) {
            type == SDL_SYSWMEVENT;
 }
 
+// P2_FAKE_FOCUS actif (fake_focus > 0) : une perte de focus de la fenêtre
+// n'est pas transmise au jeu, qui retomberait sinon dans son sommeil de 50 ms.
+int rt_sdl_fake_focus_hides(int fake_focus, const SDL_Event *event) {
+    return fake_focus > 0 && event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_FOCUS_LOST;
+}
+
 static void put32(uint8_t *out, unsigned offset, uint32_t value) { memcpy(out + offset, &value, 4); }
 static uint32_t get32(const uint8_t *in, unsigned offset) { uint32_t v; memcpy(&v, in + offset, 4); return v; }
 
@@ -202,6 +208,7 @@ int rt_input_logging(void);   // P2_INPUT_LOG, défini plus bas
 static int watch_trampoline(void *opaque, SDL_Event *event) {
     Watch *w = opaque;
     if (!rt_sdl_event_is_sdl2(event->type)) return 1;   // inconnu de SDL2 : invisible pour l'invité
+    if (rt_sdl_fake_focus_hides(RT_ENV_FLAG("P2_FAKE_FOCUS"), event)) return 1;   // comme dans PollEvent
     log_input_event(event);   // le jeu peut consommer les entrées par observateur plutôt que par PollEvent
     CPU *c = rt_shim_cpu();
     if (!c) {
@@ -390,11 +397,12 @@ static void poll_into(CPU *c, uint32_t guest, int *got) {
         if (*got < 0) *got = 0;
         return;
     }
-    // Diagnostic (fenêtre cachée seulement) : P2_FAKE_FOCUS=1 annonce une fois au
-    // jeu que sa fenêtre a le focus, pour mesurer sans le sommeil de 50 ms que
-    // le moteur s'impose sans focus. Sans effet en fenêtre visible.
+    // Diagnostic : P2_FAKE_FOCUS=1 annonce une fois au jeu que sa fenêtre a le
+    // focus, puis lui cache les pertes de focus, pour mesurer sans le sommeil
+    // de 50 ms que le moteur s'impose sans focus. Fenêtre cachée, ou visible
+    // mais ouverte derrière l'app qui a lancé le banc (elle n'a pas le focus).
     static int fake_focus = -1;   // -1 inconnu, 0 inactif, 1 à annoncer, 2 annoncé
-    if (fake_focus < 0) fake_focus = RT_ENV_FLAG("P2_HIDDEN_WINDOWS") && RT_ENV_FLAG("P2_FAKE_FOCUS");
+    if (fake_focus < 0) fake_focus = RT_ENV_FLAG("P2_FAKE_FOCUS");
     // Fenêtre du rendu : contexte GL courant, ou vue Metal (Direct3D 9, sans contexte GL).
     SDL_Window *window = fake_focus != 1 ? NULL : SDL_GL_GetCurrentWindow();
     if (fake_focus == 1 && !window) window = rt_sdl_metal_window();
@@ -412,7 +420,8 @@ static void poll_into(CPU *c, uint32_t guest, int *got) {
     uint32_t now = SDL_GetTicks();
     if (!(*got = nudge_event(&event)) && !(*got = rt_touch_shaper_pop(&touch_shaper, now, &event)))
         while ((*got = SDL_PollEvent(&event)) &&
-               (!rt_sdl_event_is_sdl2(event.type) || rt_touch_shaper_hold(&touch_shaper, &event, now))) {}
+               (!rt_sdl_event_is_sdl2(event.type) || rt_sdl_fake_focus_hides(fake_focus, &event) ||
+                rt_touch_shaper_hold(&touch_shaper, &event, now))) {}
     log_controller_state();
     // F3 : compteur d'images hôte (fps_overlay.c). La touche reste transmise au
     // jeu, qui ne l'associe à rien par défaut.

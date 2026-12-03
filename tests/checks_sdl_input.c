@@ -269,6 +269,20 @@ RT_CHECK(sdl_input_hides_sdl3_only_events) {
     assert(!rt_sdl_event_is_sdl2(0x205) && !rt_sdl_event_is_sdl2(0x202));  // événements fenêtre SDL3
 }
 
+int rt_sdl_fake_focus_hides(int fake_focus, const SDL_Event *event);
+// P2_FAKE_FOCUS : une perte de focus n'atteint pas le jeu (sommeil de 50 ms
+// par image sinon), le reste passe ; sans la variable, rien n'est caché.
+RT_CHECK(sdl_input_fake_focus_hides_focus_loss) {
+    SDL_Event lost = {0}, gained = {0}, key = {0};
+    lost.type = gained.type = SDL_WINDOWEVENT;
+    lost.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    gained.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    key.type = SDL_KEYDOWN;
+    assert(rt_sdl_fake_focus_hides(1, &lost) && rt_sdl_fake_focus_hides(2, &lost));
+    assert(!rt_sdl_fake_focus_hides(2, &gained) && !rt_sdl_fake_focus_hides(2, &key));
+    assert(!rt_sdl_fake_focus_hides(0, &lost) && !rt_sdl_fake_focus_hides(-1, &lost));
+}
+
 // Retina : positions dans la fenêtre et tailles de fenêtre en pixels (×2),
 // déplacements relatifs inchangés (même sensibilité de visée).
 RT_CHECK(sdl_input_retina_scales_absolute_coordinates) {
