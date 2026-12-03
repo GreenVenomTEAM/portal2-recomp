@@ -48,7 +48,9 @@ import localconfig  # noqa: E402
 
 ROOT = games.ROOT
 GAME = games.profile({'game': 'portal2'})   # Portal 2 only: its maps, load marker and folders
-DEFAULT_DYLIB = ROOT.parent / 'mtld3d/native/target/release/libd3d9metal.dylib'
+# The Metal library when neither --d3d9-dylib, P2_D3D9METAL nor config/local.json
+# (d3d9metal_dylib) names one: setup.sh's build of upstream mtld3d's libd3d9.
+DEFAULT_DYLIB = ROOT / 'deps/mtld3d/windows/target/native/aarch64-apple-darwin/production/libd3d9.dylib'
 LOAD_MARKER = 'Redownloading all lightmaps'
 ERROR_PATTERN = re.compile(r'guest trap|host SIG|Failed to create D3D9')
 # Variables that would change what a run measures; removed from the inherited environment.
@@ -506,7 +508,8 @@ def parse_args(argv=None):
     p.add_argument('--gpu-timing', action='store_true', help='P2_GPU_TIMING=1 on GL, RUST_LOG=mtld3d::perf=info '
                    'on D3D9 (needs an MTLD3D_PERF=1 build); both slow the run')
     p.add_argument('--binary', default=str(ROOT / GAME['binary']))
-    p.add_argument('--d3d9-dylib', default=os.environ.get('P2_D3D9METAL') or str(DEFAULT_DYLIB))
+    p.add_argument('--d3d9-dylib', default=None, help='Metal library, either ABI (default: P2_D3D9METAL, '
+                   'else d3d9metal_dylib of config/local.json, else setup.sh\'s build)')
     p.add_argument('--mtld3d-config', default='', help='appended to MTLD3D_CONFIG (e.g. shader.asyncCompile=false)')
     p.add_argument('--extra', default='', help='more game arguments, e.g. "+mat_forceaniso 1"')
     p.add_argument('--config', default=str(ROOT / 'config/local.json'))
@@ -515,6 +518,14 @@ def parse_args(argv=None):
     p.add_argument('--analyze', metavar='DIR', help='recompute results.md/json from an earlier results directory')
     p.add_argument('--no-checks', action='store_true', help='skip the Steam / machine load / file checks')
     return p.parse_args(argv)
+
+
+def default_dylib(given, config, environ=None):
+    """The Metal library to measure: --d3d9-dylib, else P2_D3D9METAL, else the
+    one setup.sh recorded (d3d9metal_dylib), else DEFAULT_DYLIB."""
+    environ = os.environ if environ is None else environ
+    chosen = given or environ.get('P2_D3D9METAL') or config.get('d3d9metal_dylib') or DEFAULT_DYLIB
+    return str(Path(chosen).expanduser())
 
 
 def settings_of(args, date):
@@ -536,6 +547,7 @@ def main(argv=None):
         return 0
     config_path = Path(args.config)
     config = localconfig.game_config(localconfig.load(config_path), GAME['name'])
+    args.d3d9_dylib = default_dylib(args.d3d9_dylib, config)
     date = time.strftime('%Y%m%d-%H%M%S')
     out = Path(args.out) if args.out else ROOT / 'build/bench' / date
     runs = build_plan(args, config)
@@ -548,7 +560,7 @@ def main(argv=None):
         if not config: problems.append(f'{config_path} missing')
         if not Path(args.binary).exists(): problems.append(f'{args.binary} missing (tools/build_game.py --release)')
         if 'd3d9' in args.renderers and not Path(args.d3d9_dylib).exists():
-            problems.append(f'{args.d3d9_dylib} missing (cargo build --release -p d3d9metal in mtld3d/native)')
+            problems.append(f'{args.d3d9_dylib} missing (./setup.sh builds it, or pass --d3d9-dylib)')
         if subprocess.run(['pgrep', '-x', 'steam_osx'], capture_output=True).returncode:
             problems.append('Steam client not running (open Steam and log in first)')
         if problems: sys.exit('bench_renderer: ' + '; '.join(problems) + ' (--no-checks to ignore)')

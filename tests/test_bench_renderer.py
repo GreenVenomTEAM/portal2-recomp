@@ -119,7 +119,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(bench.read_video(bench.patch_video('', {'mat_vsync': '0'})), {'setting.mat_vsync': '0'})
 
     def test_plan_alternates_and_isolates(self):
-        args = bench.parse_args(['--rounds', '3', '--d3d9-dylib', '/x/libd3d9metal.dylib'])
+        args = bench.parse_args(['--rounds', '3', '--d3d9-dylib', '/x/libd3d9.dylib'])
         runs = bench.build_plan(args, {'game_root': '/g', 'linux_root': '/l', 'user_dir': '/tmp/u/portal2-userdata'})
         self.assertEqual([(r['round'], r['renderer'], r['cold']) for r in runs],
                          [(1, 'gl', True), (1, 'd3d9', True), (2, 'gl', False), (2, 'd3d9', False),
@@ -130,9 +130,17 @@ class Plan(unittest.TestCase):
             self.assertEqual(r['command'][r['command'].index('--user-dir') + 1], r['copy'])
             self.assertEqual(r['command'][-2:], ['+map', 'sp_a2_laser_over_goo'])
             self.assertEqual(r['env'].get('P2_RENDERER'), 'd3d9' if r['renderer'] == 'd3d9' else 'opengl')
-        self.assertEqual(runs[1]['env']['P2_D3D9METAL'], '/x/libd3d9metal.dylib')
+        self.assertEqual(runs[1]['env']['P2_D3D9METAL'], '/x/libd3d9.dylib')
         self.assertTrue(runs[1]['cache'].endswith('portal2-userdata-bench-d3d9/d3d9metal-cache'))
         self.assertTrue(runs[0]['cache'].endswith('portal2-userdata-bench-gl/update/glshaders.cfg'))
+
+    def test_default_dylib_order(self):
+        config = {'d3d9metal_dylib': '/setup/libd3d9.dylib'}
+        self.assertEqual(bench.default_dylib('/given.dylib', config, {'P2_D3D9METAL': '/env.dylib'}), '/given.dylib')
+        self.assertEqual(bench.default_dylib(None, config, {'P2_D3D9METAL': '/env.dylib'}), '/env.dylib')
+        self.assertEqual(bench.default_dylib(None, config, {}), '/setup/libd3d9.dylib')
+        self.assertEqual(bench.default_dylib(None, {}, {}), str(bench.DEFAULT_DYLIB))
+        self.assertEqual(bench.DEFAULT_DYLIB.name, 'libd3d9.dylib')
 
     def test_dry_run_changes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
