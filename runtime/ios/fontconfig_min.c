@@ -185,6 +185,12 @@ static const char *alias(const char *family) {
         {"Tahoma", "Verdana"}, {"Lucida Console", "Menlo"}, {"Courier", "Courier New"},
         {"Marlett", "Arial"}, {"DejaVu Sans", "Helvetica"}, {"Liberation Sans", "Arial"},
         {"sans-serif", "Helvetica"}, {"monospace", "Menlo"}, {"serif", "Times New Roman"},
+        // Polices de secours CJK de vguimatsurface.so (runtime/fonts.c).
+        {"Noto Sans CJK JP", "Hiragino Sans"}, {"Source Han Sans JP", "Hiragino Sans"},
+        {"Noto Sans CJK KR", "Apple SD Gothic Neo"}, {"Source Han Sans K", "Apple SD Gothic Neo"},
+        {"Source Han Sans KR", "Apple SD Gothic Neo"},
+        {"Noto Sans CJK SC", "PingFang SC"}, {"Source Han Sans CN", "PingFang SC"},
+        {"Noto Sans CJK TC", "PingFang TC"}, {"Source Han Sans TW", "PingFang TC"},
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(*table); ++i)
         if (!strcasecmp(family, table[i][0])) return table[i][1];

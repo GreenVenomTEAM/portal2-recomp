@@ -384,3 +384,40 @@ RT_CHECK(fonts_fontconfig_app_font_and_current_config) {
 
     snprintf(path, sizeof(path), "rm -rf '%s'", root); assert(!system(path));
 }
+
+// Polices de secours CJK du jeu (noms Linux) : l'équivalent macOS suit la
+// famille demandée, et la police trouvée a bien le hangeul, quelle que soit
+// la langue de l'environnement.
+RT_CHECK(fonts_fontconfig_cjk_fallback_families) {
+    assert(call("FcInit", 0) == 1);
+    uint32_t p = call("FcPatternCreate", 0);
+    assert(call("FcPatternAdd", 6, p, gstr(STRINGS, "family"), FcTypeString, gstr(STRINGS + 64, "Noto Sans CJK KR"), 0, 0) == 1);
+    assert(call("FcPatternAdd", 6, p, STRINGS, FcTypeString, gstr(STRINGS + 128, "Twemoji"), 0, 1) == 1);
+    assert(call("FcConfigSubstitute", 3, 0, p, FcMatchPattern) == 1);
+    // Une configuration utilisateur peut ajouter ses propres alias : seul
+    // compte que l'équivalent macOS précède la famille suivante de l'invité.
+    int korean = -1, next = -1;
+    for (uint32_t i = 0; call("FcPatternGetString", 4, p, STRINGS, i, SCRATCH) == FcResultMatch; ++i) {
+        const char *family = GPTR(R32(SCRATCH));
+        if (korean < 0 && !strcmp(family, "Apple SD Gothic Neo")) korean = (int)i;
+        if (next < 0 && !strcmp(family, "Twemoji")) next = (int)i;
+    }
+    assert(korean >= 0 && next > korean);
+    call("FcDefaultSubstitute", 1, p);
+    uint32_t match = call("FcFontMatch", 3, 0, p, SCRATCH);
+    assert(match && R32(SCRATCH) == FcResultMatch);
+    assert(call("FcPatternGetString", 4, match, gstr(STRINGS + 192, "file"), 0, SCRATCH + 4) == FcResultMatch);
+    FT_Library lib; FT_Face face;
+    assert(!FT_Init_FreeType(&lib) && !FT_New_Face(lib, GPTR(R32(SCRATCH + 4)), 0, &face));
+    assert(FT_Get_Char_Index(face, 0xAC00));   // 가
+    FT_Done_Face(face); FT_Done_FreeType(lib);
+    call("FcPatternDestroy", 1, match);
+
+    // Sans famille CJK, le motif est intact.
+    uint32_t q = call("FcPatternCreate", 0);
+    assert(call("FcPatternAdd", 6, q, STRINGS, FcTypeString, gstr(STRINGS + 64, "Verdana"), 0, 0) == 1);
+    assert(call("FcConfigSubstitute", 3, 0, q, FcMatchFont) == 1);
+    assert(call("FcPatternGetString", 4, q, STRINGS, 1, SCRATCH) == FcResultNoId);
+    call("FcPatternDestroy", 1, q);
+    call("FcPatternDestroy", 1, p);
+}

@@ -24,6 +24,8 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <strings.h>
+#include <TargetConditionals.h>
 #include <unistd.h>
 
 #define KIND_LIBRARY 0x46544c42u  // 'FTLB'
@@ -500,6 +502,53 @@ static void fontconfig_locate(void) {
     setenv("FONTCONFIG_PATH", path, 0);
 }
 
+// Polices de secours CJK de vguimatsurface.so (Linux) : il les demande par
+// famille (Noto Sans CJK, Source Han Sans) et garde la première qui a le
+// glyphe. Absentes sur macOS, Fontconfig rend la police latine par défaut,
+// selon la langue de l'environnement : sans LANG (app lancée du Finder),
+// Verdana, sans hangeul ni kanji. On ajoute l'équivalent système juste après
+// la famille demandée : la police Linux reste préférée si elle est installée.
+static const char *const cjk_fallbacks[][2] = {
+    {"Noto Sans CJK JP", "Hiragino Sans"},        {"Source Han Sans JP", "Hiragino Sans"},
+    {"Noto Sans CJK KR", "Apple SD Gothic Neo"},  {"Source Han Sans K", "Apple SD Gothic Neo"},
+    {"Source Han Sans KR", "Apple SD Gothic Neo"},
+    {"Noto Sans CJK SC", "PingFang SC"},          {"Source Han Sans CN", "PingFang SC"},
+    {"Noto Sans CJK TC", "PingFang TC"},          {"Source Han Sans TW", "PingFang TC"},
+};
+
+static const char *cjk_fallback(const char *family) {
+    for (size_t i = 0; i < sizeof(cjk_fallbacks) / sizeof(*cjk_fallbacks); ++i)
+        if (!strcasecmp(family, cjk_fallbacks[i][0])) return cjk_fallbacks[i][1];
+    return NULL;
+}
+
+// Avant FcConfigSubstitute(FcMatchPattern) : le motif ne contient que les
+// familles de l'invité (FcPatternAdd, liaison forte), qu'on réécrit dans l'ordre.
+// Sur iOS, Fontconfig minimal : la même table est dans ses alias.
+static void add_cjk_fallbacks(FcPattern *p) {
+#if TARGET_OS_IPHONE
+    (void)p; (void)cjk_fallback;
+#else
+    FcChar8 *family;
+    int count = 0, mapped = 0;
+    while (FcPatternGetString(p, FC_FAMILY, count, &family) == FcResultMatch) mapped |= cjk_fallback((const char *)family) != NULL, ++count;
+    if (!mapped) return;
+    FcChar8 **families = calloc((size_t)count, sizeof(*families));
+    if (!families) return;
+    for (int i = 0; i < count; ++i)
+        if (FcPatternGetString(p, FC_FAMILY, i, &family) == FcResultMatch) families[i] = FcStrCopy(family);
+    FcPatternDel(p, FC_FAMILY);
+    for (int i = 0; i < count; ++i) {
+        if (!families[i]) continue;
+        FcPatternAddString(p, FC_FAMILY, families[i]);
+        const char *fallback = cjk_fallback((const char *)families[i]);
+        if (fallback) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)fallback);
+        FcStrFree(families[i]);
+    }
+    free(families);
+#endif
+}
+
 static int fontconfig_shim(CPU *c, const char *name) {
     static pthread_once_t located = PTHREAD_ONCE_INIT;
     pthread_once(&located, fontconfig_locate);
@@ -566,7 +615,10 @@ static int fontconfig_shim(CPU *c, const char *name) {
         if (result == FcResultMatch) W32(out, (uint32_t)b);
         c->eax = (uint32_t)result;
     } else if (!strcmp(name, "FcConfigSubstitute")) {
-        c->eax = (uint32_t)FcConfigSubstitute(config_of(c, rt_arg32(c, 0)), host_pattern(c, rt_arg32(c, 1)), (FcMatchKind)rt_arg32(c, 2));
+        FcPattern *p = host_pattern(c, rt_arg32(c, 1));
+        FcMatchKind kind = (FcMatchKind)rt_arg32(c, 2);
+        if (kind == FcMatchPattern) add_cjk_fallbacks(p);
+        c->eax = (uint32_t)FcConfigSubstitute(config_of(c, rt_arg32(c, 0)), p, kind);
     } else if (!strcmp(name, "FcDefaultSubstitute")) {
         FcDefaultSubstitute(host_pattern(c, rt_arg32(c, 0)));
     } else if (!strcmp(name, "FcFontMatch")) {
