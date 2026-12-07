@@ -413,11 +413,24 @@ RT_CHECK(fonts_fontconfig_cjk_fallback_families) {
     FT_Done_Face(face); FT_Done_FreeType(lib);
     call("FcPatternDestroy", 1, match);
 
-    // Sans famille CJK, le motif est intact.
+    // Sans famille CJK, la même substitution (FcMatchPattern) donne les mêmes
+    // familles que Fontconfig appelé directement sur l'hôte : rien n'est ajouté.
     uint32_t q = call("FcPatternCreate", 0);
     assert(call("FcPatternAdd", 6, q, STRINGS, FcTypeString, gstr(STRINGS + 64, "Verdana"), 0, 0) == 1);
-    assert(call("FcConfigSubstitute", 3, 0, q, FcMatchFont) == 1);
-    assert(call("FcPatternGetString", 4, q, STRINGS, 1, SCRATCH) == FcResultNoId);
+    assert(call("FcPatternAdd", 6, q, STRINGS, FcTypeString, gstr(STRINGS + 128, "Noto Sans"), 0, 1) == 1);
+    assert(call("FcConfigSubstitute", 3, 0, q, FcMatchPattern) == 1);
+    FcPattern *host = FcPatternCreate();
+    assert(host && FcPatternAddString(host, FC_FAMILY, (const FcChar8 *)"Verdana")
+                && FcPatternAddString(host, FC_FAMILY, (const FcChar8 *)"Noto Sans"));
+    assert(FcConfigSubstitute(NULL, host, FcMatchPattern));
+    FcChar8 *family;
+    uint32_t n = 0;
+    for (; FcPatternGetString(host, FC_FAMILY, (int)n, &family) == FcResultMatch; ++n) {
+        assert(call("FcPatternGetString", 4, q, STRINGS, n, SCRATCH) == FcResultMatch);
+        assert(!strcmp(GPTR(R32(SCRATCH)), (const char *)family));
+    }
+    assert(n > 2 && call("FcPatternGetString", 4, q, STRINGS, n, SCRATCH) == FcResultNoId);
+    FcPatternDestroy(host);
     call("FcPatternDestroy", 1, q);
     call("FcPatternDestroy", 1, p);
 }
