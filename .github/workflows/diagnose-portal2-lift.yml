@@ -55,7 +55,7 @@ jobs:
           if not modules:
               print("No prepared module contains the address.")
           for m in modules:
-              print("\\nMODULE:", m["name"], "base:", hex(m["base"]))
+              print("\nMODULE:", m["name"], "base:", hex(m["base"]))
               print("ELF symbol/init entry:", target in m["entries"])
               print("ELF data-pointer root:", target in m["data_ptrs"])
               print("symbol name:", m.get("names", {}).get(hex(target)))
@@ -79,7 +79,7 @@ jobs:
                       if target in [int(x, 16) for x in re.findall(r"0x[0-9a-f]+", args)]:
                           candidates.append((pc, op, args, "immediate"))
                   elif op == "lea":
-                      mt = re.search(r"\\[(e[a-z]{2}) ([+-]) (0x[0-9a-f]+)\\]", args)
+                      mt = re.search(r"\[(e[a-z]{2}) ([+-]) (0x[0-9a-f]+)\]", args)
                       if mt and mt[1] not in ("esp", "ebp"):
                           off = int(mt[3], 16) * (1 if mt[2] == "+" else -1)
                           if (m["gotplt"] + off) & 0xffffffff == target:
