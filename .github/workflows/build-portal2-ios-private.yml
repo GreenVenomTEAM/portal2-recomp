@@ -75,6 +75,7 @@ jobs:
           echo "Core ELF files verified."
 
       - name: Restore the latest private compilation cache
+        id: restore_cache
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
@@ -219,6 +220,7 @@ jobs:
           fi
 
       - name: Save updated private compilation cache
+        if: always() && steps.restore_cache.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
@@ -229,14 +231,15 @@ jobs:
 
           OUT="$RUNNER_TEMP/portal2-cache-upload"
           mkdir -p "$OUT"
-          tar -cf - \
-            build/portal2-ios-cache.meta \
-            build/game/prep \
-            build/game/gen \
-            build/disasm-cache \
-            build/ios/device/obj \
-            work/ios-deps \
-            | zstd -T0 -3 -o "$OUT/portal2-ios-cache.tar.zst"
+          PATHS=(build/portal2-ios-cache.meta)
+          for path in build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps; do
+            [ ! -e "$path" ] || PATHS+=("$path")
+          done
+          if [ "${#PATHS[@]}" -le 1 ]; then
+            echo "No reusable build outputs were produced; skipping cache upload."
+            exit 0
+          fi
+          tar -cf - "${PATHS[@]}" | zstd -T0 -3 -o "$OUT/portal2-ios-cache.tar.zst"
           split -b 1800m -a 3 "$OUT/portal2-ios-cache.tar.zst" "$OUT/portal2-ios-cache.tar.zst.part-"
           rm "$OUT/portal2-ios-cache.tar.zst"
           (
