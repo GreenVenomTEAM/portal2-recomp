@@ -124,6 +124,7 @@ jobs:
         shell: bash
         env:
           DEPOT_ROOT: ${{ runner.temp }}/portal2-depot/root
+          DEPOT_ARCHIVE: ${{ runner.temp }}/portal2-depot/archive/portal2-linux-depot-661.tar.gz
         run: |
           set -euo pipefail
           mkdir -p config
@@ -133,7 +134,16 @@ jobs:
           config = {"game": "portal2", "linux_root": os.environ["DEPOT_ROOT"]}
           Path("config/local.json").write_text(json.dumps(config, indent=2) + "\n")
           PY
-          python3 tools/gameprep.py --game portal2 --config config/local.json
+          DEPOT_SHA="$(shasum -a 256 "$DEPOT_ARCHIVE" | awk '{print $1}')"
+          STAMP="build/game/prep/.source-depot-sha256"
+          if [ -s build/game/prep/layout.json ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$DEPOT_SHA" ]; then
+            echo "Prepared ELF images match this exact Linux depot; preserving their timestamps for the generated-C cache."
+          else
+            echo "Preparing ELF images for this Linux depot."
+            rm -rf build/game/prep
+            python3 tools/gameprep.py --game portal2 --config config/local.json
+            printf '%s' "$DEPOT_SHA" > "$STAMP"
+          fi
           test -s build/game/prep/layout.json
           echo "Prepared module layout:"
           python3 - <<'PY'
