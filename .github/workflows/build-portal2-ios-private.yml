@@ -25,7 +25,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install cmake ninja zstd
+
+          # macOS GitHub runners already include many build tools. Do not
+          # reinstall or upgrade tools that are already available.
+          MISSING=()
+          for tool in cmake ninja zstd; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              MISSING+=("$tool")
+            else
+              echo "Using preinstalled $tool: $(command -v "$tool")"
+              "$tool" --version | head -n 1 || true
+            fi
+          done
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "Installing missing tools from prebuilt Homebrew bottles: ${MISSING[*]}"
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            brew install --force-bottle "${MISSING[@]}"
+          else
+            echo "All requested build tools are already installed; skipping Homebrew."
+          fi
+
           command -v clang
           command -v objdump
           command -v cmake
