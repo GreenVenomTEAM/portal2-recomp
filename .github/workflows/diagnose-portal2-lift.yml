@@ -27,16 +27,27 @@ jobs:
           tar -xzf "$RUNNER_TEMP/depot/portal2-linux-depot-661.tar.gz" -C "$RUNNER_TEMP/depot"
           test -s "$RUNNER_TEMP/depot/bin/linux32/engine.so"
 
-      - name: Disassemble failing engine.so address
+      - name: Inspect ELF mapping and disassemble the actual instruction boundary
         run: |
           set -euo pipefail
-          echo "Engine module base from prepared layout: 0x12800000"
-          echo "Failing guest address: 0x12c088c3 (engine.so offset 0x4088c3)"
-          objdump -d -z --x86-asm-syntax=intel \
-            --adjust-vma=0x12800000 \
-            --start-address=0x12c088a0 \
-            --stop-address=0x12c088f0 \
-            "$RUNNER_TEMP/depot/bin/linux32/engine.so"
+          ENGINE="$RUNNER_TEMP/depot/bin/linux32/engine.so"
+          echo "=== ELF sections ==="
+          objdump -h "$ENGINE"
           echo
-          echo "Raw bytes around offset 0x4088a0:"
-          xxd -g 1 -s 0x4088a0 -l 0x60 "$RUNNER_TEMP/depot/bin/linux32/engine.so"
+          echo "=== ELF program headers ==="
+          xcrun llvm-readobj --program-headers "$ENGINE" || true
+          echo
+          echo "=== Disassembly around ELF address 0x4088a0 (without adjusted VMA) ==="
+          objdump -d -z --x86-asm-syntax=intel \
+            --start-address=0x4088a0 \
+            --stop-address=0x4088f0 \
+            "$ENGINE" || true
+          echo
+          echo "=== Disassembly around the same file offset, using llvm-objdump ==="
+          xcrun llvm-objdump -d --x86-asm-syntax=intel \
+            --start-address=0x4088a0 \
+            --stop-address=0x4088f0 \
+            "$ENGINE" || true
+          echo
+          echo "=== Raw bytes ==="
+          xxd -g 1 -s 0x4088a0 -l 0x60 "$ENGINE"
