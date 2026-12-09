@@ -1,0 +1,122 @@
+name: Audit Portal 2 Linux depot (private)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-depot-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out SourceRecomp
+        uses: actions/checkout@v4
+
+      - name: Find and download the latest private depot archive
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_REPO: GreenVenomTEAM/-
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-linux-depot-661-")))] | .[0].tagName')"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::No Portal 2 depot 661 archive release was found in the private repository."
+            exit 1
+          fi
+
+          echo "Using private release: $TAG"
+          mkdir -p "$RUNNER_TEMP/portal2-audit/archive" "$RUNNER_TEMP/portal2-audit/depot"
+          gh release download "$TAG" --repo "$PRIVATE_REPO" \
+            --pattern portal2-linux-depot-661.tar.gz \
+            --dir "$RUNNER_TEMP/portal2-audit/archive"
+
+          ARCHIVE="$RUNNER_TEMP/portal2-audit/archive/portal2-linux-depot-661.tar.gz"
+          test -s "$ARCHIVE"
+          echo "Archive size:"
+          du -h "$ARCHIVE"
+          echo "Archive SHA-256:"
+          sha256sum "$ARCHIVE"
+          tar -tzf "$ARCHIVE" | sed -n '1,160p'
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/portal2-audit/depot"
+
+      - name: Inspect depot structure and ELF architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/portal2-audit/depot"
+          echo "=== Top-level entries ==="
+          find "$ROOT" -mindepth 1 -maxdepth 2 -printf '%y %P\n' | sort | sed -n '1,240p'
+
+          echo
+          echo "=== Shared libraries in SourceRecomp search folders ==="
+          find "$ROOT/bin/linux32" "$ROOT/portal2/bin/linux32" \
+            -maxdepth 1 -type f -name '*.so' -printf '%P\n' 2>/dev/null | sort -u
+
+          echo
+          echo "=== Required file presence ==="
+          for path in portal2_linux bin/linux32 portal2/bin/linux32; do
+            if [ -e "$ROOT/$path" ]; then
+              echo "FOUND  $path"
+            else
+              echo "MISSING $path"
+            fi
+          done
+
+          echo
+          echo "=== ELF headers ==="
+          for path in "$ROOT/portal2_linux" \
+                      "$ROOT/bin/linux32/engine.so" \
+                      "$ROOT/bin/linux32/libtier0.so" \
+                      "$ROOT/bin/linux32/libvstdlib.so"; do
+            if [ -f "$path" ]; then
+              echo "--- ${path#"$ROOT"/}"
+              file "$path"
+              readelf -h "$path" | grep -E 'Class:|Data:|Type:|Machine:'
+            else
+              echo "Not present: ${path#"$ROOT"/}"
+            fi
+          done
+
+      - name: Run SourceRecomp's actual Portal 2 module planner
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEPOT_ROOT="$RUNNER_TEMP/portal2-audit/depot" python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("tools").resolve()))
+          from gameprep import plan
+
+          root = Path(os.environ["DEPOT_ROOT"])
+          config = {"game": "portal2", "linux_root": str(root)}
+          print("Running tools/gameprep.py plan() against the real depot...")
+          modules = plan(config)
+          print(f"\nPASS: SourceRecomp parsed and laid out {len(modules)} ELF modules.")
+          for path, base, size in modules:
+              print(f"  {path.relative_to(root)} | base=0x{base:08x} | image-span={size:,} bytes")
+          print("\nLinux depot is structurally compatible with SourceRecomp's current Portal 2 module plan.")
+          PY
+
+      - name: Summarize game-data checks not covered by this depot
+        if: always()
+        shell: bash
+        run: |
+          echo "NOTE: This audit checks depot 661 (Linux binaries) only."
+          echo "The separate Portal 2 game-data folder is not included in this archive."
+          echo "SourceRecomp also checks game data, including portal2_dlc2/scripts/editoritems.txt."
+          echo "No game files are uploaded or published by this workflow."
