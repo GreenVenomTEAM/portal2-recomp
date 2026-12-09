@@ -106,7 +106,13 @@ jobs:
           config = {"game": "portal2", "linux_root": str(root)}
           print("Running tools/gameprep.py plan() against the real depot...")
           modules = plan(config)
+          module_names = {path.name for path, _, _ in modules}
+          required = {"engine.so", "client.so", "server.so", "libtier0.so", "libvstdlib.so", "filesystem_stdio.so"}
+          missing = sorted(required - module_names)
+          if missing:
+              raise SystemExit("FAIL: required Portal 2 ELF modules are missing: " + ", ".join(missing))
           print(f"\nPASS: SourceRecomp parsed and laid out {len(modules)} ELF modules.")
+          print("PASS: all required core modules are present: " + ", ".join(sorted(required)))
           for path, base, size in modules:
               print(f"  {path.relative_to(root)} | base=0x{base:08x} | image-span={size:,} bytes")
           print("\nLinux depot is structurally compatible with SourceRecomp's current Portal 2 module plan.")
