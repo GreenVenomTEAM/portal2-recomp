@@ -27,6 +27,78 @@ jobs:
           tar -xzf "$RUNNER_TEMP/depot/portal2-linux-depot-661.tar.gz" -C "$RUNNER_TEMP/depot"
           test -s "$RUNNER_TEMP/depot/bin/linux32/engine.so"
 
+      - name: Prepare ELF metadata and trace the suspect function root
+        shell: bash
+        env:
+          DEPOT_ROOT: ${{ runner.temp }}/depot
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          cat > config/local.json <<EOF
+          {
+            "game": "portal2",
+            "linux_root": "$DEPOT_ROOT"
+          }
+          EOF
+          python3 tools/gameprep.py --game portal2 --config config/local.json
+          PYTHONPATH=tools python3 - <<'PY'
+          import json, re, struct
+          from pathlib import Path
+          from lift import module_instructions, code_pointer_roots, executable
+          from elfprep import Elf
+
+          target = 0x12c088c0
+          layout = json.loads(Path("build/game/prep/layout.json").read_text())
+          modules = [m for m in layout["modules"]
+                     if any(s["vaddr"] <= target < s["vaddr"] + s["memsz"] for s in m["loads"])]
+          print("SUSPECT ROOT:", hex(target))
+          if not modules:
+              print("No prepared module contains the address.")
+          for m in modules:
+              print("\\nMODULE:", m["name"], "base:", hex(m["base"]))
+              print("ELF symbol/init entry:", target in m["entries"])
+              print("ELF data-pointer root:", target in m["data_ptrs"])
+              print("symbol name:", m.get("names", {}).get(hex(target)))
+              print("export names:", [n for n, a in m.get("exports", {}).items() if a == target])
+
+              insns = module_instructions(m, "objdump")
+              print("is decoded instruction boundary:", target in insns)
+              print("instruction ending exactly at root:",
+                    [(hex(pc), insn[1], insn[2], hex(insn[0]))
+                     for pc, insn in insns.items() if insn[0] == target])
+              print("nearby decoded instructions:")
+              for pc, insn in sorted(insns.items()):
+                  if target - 12 <= pc <= target + 16:
+                      print(f"  {pc:#x}: {insn[1]} {insn[2]} -> {insn[0]:#x}")
+
+              candidates = []
+              for pc, (_, op, args) in insns.items():
+                  if not executable(m, pc):
+                      continue
+                  if op in ("push", "mov"):
+                      if target in [int(x, 16) for x in re.findall(r"0x[0-9a-f]+", args)]:
+                          candidates.append((pc, op, args, "immediate"))
+                  elif op == "lea":
+                      mt = re.search(r"\\[(e[a-z]{2}) ([+-]) (0x[0-9a-f]+)\\]", args)
+                      if mt and mt[1] not in ("esp", "ebp"):
+                          off = int(mt[3], 16) * (1 if mt[2] == "+" else -1)
+                          if (m["gotplt"] + off) & 0xffffffff == target:
+                              candidates.append((pc, op, args, "GOT-relative"))
+              print("code-pointer source instructions:",
+                    [(hex(pc), op, args, kind) for pc, op, args, kind in candidates])
+              print("included by code_pointer_roots:", target in code_pointer_roots(m, insns))
+
+              elf = Elf(m["image"], m["base"], m["modid"])
+              for sec in elf.secs.values():
+                  if sec["type"] != 1 or not (sec["flags"] & 2) or (sec["flags"] & 4):
+                      continue
+                  first = (-sec["addr"]) & 3
+                  for off in range(first, sec["size"] - 3, 4):
+                      value = struct.unpack_from("<I", elf.data, sec["off"] + off)[0]
+                      if value == target:
+                          print(f"data-pointer source: {sec['name']} at {m['base'] + sec['addr'] + off:#x}")
+          PY
+
       - name: Inspect ELF mapping and disassemble the actual instruction boundary
         run: |
           set -euo pipefail
