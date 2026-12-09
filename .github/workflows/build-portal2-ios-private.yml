@@ -1,0 +1,262 @@
+name: Build Portal 2 for iOS (private IPA + persistent cache)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-ios-private-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      PRIVATE_REPO: GreenVenomTEAM/-
+      IOS_DEPS: ${{ github.workspace }}/work/ios-deps
+    steps:
+      - name: Check out SourceRecomp
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install cmake ninja zstd
+          command -v clang
+          command -v objdump
+          command -v cmake
+          command -v ninja
+          command -v zstd
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h
+
+      - name: Download Portal 2 Linux depot from private storage
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-linux-depot-661-")))] | .[0].tagName')"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::No private Portal 2 Linux depot 661 release was found."
+            exit 1
+          fi
+
+          echo "Using private depot release: $TAG"
+          mkdir -p "$RUNNER_TEMP/portal2-depot/archive" "$RUNNER_TEMP/portal2-depot/root"
+          gh release download "$TAG" --repo "$PRIVATE_REPO" \
+            --pattern portal2-linux-depot-661.tar.gz \
+            --dir "$RUNNER_TEMP/portal2-depot/archive"
+
+          ARCHIVE="$RUNNER_TEMP/portal2-depot/archive/portal2-linux-depot-661.tar.gz"
+          test -s "$ARCHIVE"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/portal2-depot/root"
+
+          ROOT="$RUNNER_TEMP/portal2-depot/root"
+          test -f "$ROOT/portal2_linux"
+          test -f "$ROOT/bin/linux32/libtier0.so"
+          test -f "$ROOT/bin/linux32/libvstdlib.so"
+          test -f "$ROOT/bin/linux32/engine.so"
+          test -f "$ROOT/portal2/bin/linux32/client.so"
+
+          echo "Linux depot extracted:"
+          du -sh "$ROOT"
+          echo "Core ELF files verified."
+
+      - name: Restore the latest private compilation cache
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION"
+          echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
+          echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
+
+          CACHE_TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-ios-cache-")))] | .[0].tagName')"
+
+          if [ -z "$CACHE_TAG" ] || [ "$CACHE_TAG" = "null" ]; then
+            echo "No previous private build cache; this will be a cold build."
+            exit 0
+          fi
+
+          echo "Found private cache: $CACHE_TAG"
+          mkdir -p "$RUNNER_TEMP/portal2-cache/download"
+          if ! gh release download "$CACHE_TAG" --repo "$PRIVATE_REPO" \
+              --pattern 'portal2-ios-cache.tar.zst.part-*' \
+              --pattern SHA256SUMS.txt \
+              --dir "$RUNNER_TEMP/portal2-cache/download"; then
+            echo "Cache download failed; continuing with a cold build."
+            exit 0
+          fi
+
+          cd "$RUNNER_TEMP/portal2-cache/download"
+          test -s SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          cat portal2-ios-cache.tar.zst.part-* > "$RUNNER_TEMP/portal2-cache/cache.tar.zst"
+          zstd -t "$RUNNER_TEMP/portal2-cache/cache.tar.zst"
+          zstd -d -c "$RUNNER_TEMP/portal2-cache/cache.tar.zst" | tar -xf - -C "$GITHUB_WORKSPACE"
+
+          META="$GITHUB_WORKSPACE/build/portal2-ios-cache.meta"
+          if [ -f "$META" ] && [ "$(cat "$META")" = "$EXPECTED" ]; then
+            echo "Private cache matches this Xcode and iOS SDK; object files and dependencies restored."
+            du -sh build/game/gen build/ios/device/obj work/ios-deps/device 2>/dev/null || true
+          else
+            echo "Cache was built with a different Xcode/iOS SDK; discarding incompatible objects and dependencies."
+            rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps
+          fi
+
+      - name: Prepare Portal 2 Linux modules
+        shell: bash
+        env:
+          DEPOT_ROOT: ${{ runner.temp }}/portal2-depot/root
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          config = {"game": "portal2", "linux_root": os.environ["DEPOT_ROOT"]}
+          Path("config/ci-local.json").write_text(json.dumps(config, indent=2) + "\n")
+          PY
+          python3 tools/gameprep.py --game portal2 --config config/ci-local.json
+          test -s build/game/prep/layout.json
+          echo "Prepared module layout:"
+          python3 - <<'PY'
+          import json
+          p=json.load(open("build/game/prep/layout.json"))
+          print("modules:", len(p["modules"]))
+          print("program:", p["program"])
+          PY
+
+      - name: Build iOS dependencies (only when cache is absent)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$IOS_DEPS/device"
+          if [ -s "$PREFIX/lib/libSDL2.a" ] && [ -s "$PREFIX/lib/libSDL2main.a" ] \
+             && [ -s "$PREFIX/lib/libgl4es.a" ] && [ -s "$PREFIX/lib/libfreetype.a" ]; then
+            echo "Cached iOS dependencies are present; skipping dependency compilation."
+          else
+            echo "Building pinned SDL2, FreeType and gl4es iOS dependencies."
+            P2_IOS_DEPS="$IOS_DEPS" ios/deps/build.sh device
+          fi
+          for lib in libSDL2.a libSDL2main.a libgl4es.a libfreetype.a; do
+            test -s "$PREFIX/lib/$lib" || {
+              echo "::error::Missing iOS dependency: $PREFIX/lib/$lib"
+              exit 1
+            }
+          done
+          du -sh "$PREFIX"
+
+      - name: Compile Portal 2 for iOS (unsigned)
+        shell: bash
+        env:
+          DEPOT_ROOT: ${{ runner.temp }}/portal2-depot/root
+        run: |
+          set -euo pipefail
+          export P2_IOS_DEPS="$IOS_DEPS"
+          python3 tools/build_ios.py \
+            --game portal2 \
+            --target device \
+            --release \
+            --unsigned \
+            --deps "$IOS_DEPS/device" \
+            --jobs "$(sysctl -n hw.ncpu)"
+
+          APP="build/ios/device/Portal2.app"
+          test -d "$APP"
+          test -s "$APP/portal2"
+          test -s "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          file "$APP/portal2"
+          du -sh "$APP"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/ios/device/Portal2.app"
+          PACKAGE="$RUNNER_TEMP/portal2-ipa"
+          mkdir -p "$PACKAGE/Payload"
+          ditto "$APP" "$PACKAGE/Payload/Portal2.app"
+          (
+            cd "$PACKAGE"
+            /usr/bin/zip -qry "$RUNNER_TEMP/Portal2-unsigned.ipa" Payload
+          )
+          test -s "$RUNNER_TEMP/Portal2-unsigned.ipa"
+          ls -lh "$RUNNER_TEMP/Portal2-unsigned.ipa"
+          SIZE="$(stat -f%z "$RUNNER_TEMP/Portal2-unsigned.ipa")"
+          if [ "$SIZE" -ge 1900000000 ]; then
+            echo "::error::IPA is too large for a single GitHub Release asset."
+            exit 1
+          fi
+
+      - name: Save updated private compilation cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          printf '%s|iphoneos-%s' "$XCODE_VERSION" "$IOS_SDK_VERSION" > build/portal2-ios-cache.meta
+
+          OUT="$RUNNER_TEMP/portal2-cache-upload"
+          mkdir -p "$OUT"
+          tar -cf - \
+            build/portal2-ios-cache.meta \
+            build/game/prep \
+            build/game/gen \
+            build/disasm-cache \
+            build/ios/device/obj \
+            work/ios-deps \
+            | zstd -T0 -3 -o "$OUT/portal2-ios-cache.tar.zst"
+          split -b 1800M -d -a 3 "$OUT/portal2-ios-cache.tar.zst" "$OUT/portal2-ios-cache.tar.zst.part-"
+          rm "$OUT/portal2-ios-cache.tar.zst"
+          (
+            cd "$OUT"
+            shasum -a 256 portal2-ios-cache.tar.zst.part-* > SHA256SUMS.txt
+          )
+          echo "Cache archive parts:"
+          ls -lh "$OUT"
+
+          TAG="portal2-ios-cache-${{ github.run_id }}"
+          gh release create "$TAG" \
+            "$OUT"/portal2-ios-cache.tar.zst.part-* \
+            "$OUT/SHA256SUMS.txt" \
+            --repo "$PRIVATE_REPO" \
+            --title "Portal 2 iOS compilation cache (${{ github.run_id }})" \
+            --notes "Private reusable SourceRecomp build cache. Xcode: $XCODE_VERSION; iOS SDK: $IOS_SDK_VERSION." \
+            --target main
+
+      - name: Upload unsigned IPA to private storage
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="portal2-ios-build-${{ github.run_id }}"
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/Portal2-unsigned.ipa#Portal2-unsigned.ipa" \
+            --repo "$PRIVATE_REPO" \
+            --title "Portal 2 iOS unsigned IPA (${{ github.run_id }})" \
+            --notes "Unsigned iOS app bundle for personal installation/signing through SideStore. Does not include Portal 2 game data; copy the user's own game data into the app's Documents folder after installation." \
+            --target main
+
+      - name: Clean temporary Steam and build data
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/portal2-depot" "$RUNNER_TEMP/portal2-cache" "$RUNNER_TEMP/portal2-ipa"
