@@ -1,0 +1,39 @@
+name: Private transfer test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-transfer-test
+  cancel-in-progress: false
+
+jobs:
+  transfer-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create harmless test archive
+        run: |
+          mkdir -p transfer-test
+          printf 'Private transfer test\nRun: %s\nCommit: %s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > transfer-test/README.txt
+          zip -r private-transfer-test.zip transfer-test
+
+      - name: Upload archive to the private repository release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+          TAG="transfer-test-$RUN_ID"
+          gh release create "$TAG" private-transfer-test.zip \
+            --repo "$TARGET_REPO" \
+            --title "Private transfer test $RUN_ID" \
+            --notes "Harmless test archive. Safe to delete after download." \
+            --target main
