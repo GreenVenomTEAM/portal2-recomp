@@ -1,0 +1,42 @@
+name: Diagnose Portal 2 x86 instruction
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Check out SourceRecomp
+        uses: actions/checkout@v4
+
+      - name: Download private Portal 2 Linux depot
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_REPO: GreenVenomTEAM/-
+        run: |
+          set -euo pipefail
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-linux-depot-661-")))] | .[0].tagName')"
+          test -n "$TAG" && test "$TAG" != null
+          mkdir -p "$RUNNER_TEMP/depot"
+          gh release download "$TAG" --repo "$PRIVATE_REPO" --pattern 'portal2-linux-depot-661.tar.gz' --dir "$RUNNER_TEMP/depot"
+          tar -xzf "$RUNNER_TEMP/depot/portal2-linux-depot-661.tar.gz" -C "$RUNNER_TEMP/depot"
+          test -s "$RUNNER_TEMP/depot/bin/linux32/engine.so"
+
+      - name: Disassemble failing engine.so address
+        run: |
+          set -euo pipefail
+          echo "Engine module base from prepared layout: 0x12800000"
+          echo "Failing guest address: 0x12c088c3 (engine.so offset 0x4088c3)"
+          objdump -d -z --x86-asm-syntax=intel \
+            --adjust-vma=0x12800000 \
+            --start-address=0x12c088a0 \
+            --stop-address=0x12c088f0 \
+            "$RUNNER_TEMP/depot/bin/linux32/engine.so"
+          echo
+          echo "Raw bytes around offset 0x4088a0:"
+          xxd -g 1 -s 0x4088a0 -l 0x60 "$RUNNER_TEMP/depot/bin/linux32/engine.so"
