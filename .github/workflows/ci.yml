@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install host libraries
-        run: brew install sdl2 freetype fontconfig
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle sdl2 freetype fontconfig
       - name: make check (Python tests, runtime checks against the generated fixtures)
         run: make -j4 PYTHON=python check
       - name: Runtime checks under UBSan
