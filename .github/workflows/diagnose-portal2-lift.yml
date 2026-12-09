@@ -47,7 +47,7 @@ jobs:
           from lift import module_instructions, code_pointer_roots, executable
           from elfprep import Elf
 
-          target = 0x12c088c0
+          target = 0x12d75390
           layout = json.loads(Path("build/game/prep/layout.json").read_text())
           modules = [m for m in layout["modules"]
                      if any(s["vaddr"] <= target < s["vaddr"] + s["memsz"] for s in m["loads"])]
@@ -109,10 +109,10 @@ jobs:
           echo "=== ELF program headers ==="
           xcrun llvm-readobj --program-headers "$ENGINE" || true
           echo
-          echo "=== Disassembly around ELF address 0x4088a0 (without adjusted VMA) ==="
+          echo "=== Disassembly around ELF address 0x575360 (without adjusted VMA) ==="
           objdump -d -z --x86-asm-syntax=intel \
-            --start-address=0x4088a0 \
-            --stop-address=0x4088f0 \
+            --start-address=0x575360 \
+            --stop-address=0x5753c0 \
             "$ENGINE" || true
           echo
           echo "=== Disassembly around the same file offset, using llvm-objdump ==="
@@ -122,4 +122,4 @@ jobs:
             "$ENGINE" || true
           echo
           echo "=== Raw bytes ==="
-          xxd -g 1 -s 0x4088a0 -l 0x60 "$ENGINE"
+          xxd -g 1 -s 0x575360 -l 0x60 "$ENGINE"
