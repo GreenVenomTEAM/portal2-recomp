@@ -131,9 +131,9 @@ jobs:
           import json, os
           from pathlib import Path
           config = {"game": "portal2", "linux_root": os.environ["DEPOT_ROOT"]}
-          Path("config/ci-local.json").write_text(json.dumps(config, indent=2) + "\n")
+          Path("config/local.json").write_text(json.dumps(config, indent=2) + "\n")
           PY
-          python3 tools/gameprep.py --game portal2 --config config/ci-local.json
+          python3 tools/gameprep.py --game portal2 --config config/local.json
           test -s build/game/prep/layout.json
           echo "Prepared module layout:"
           python3 - <<'PY'
@@ -207,6 +207,8 @@ jobs:
           fi
 
       - name: Save updated private compilation cache
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
