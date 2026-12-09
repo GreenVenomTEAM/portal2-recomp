@@ -29,7 +29,7 @@ for full, low, high, word in [('eax', 'al', 'ah', 'ax'), ('ebx', 'bl', 'bh', 'bx
     REGS.update({low: (full, 8, 0), high: (full, 8, 8), word: (full, 16, 0)})
 REGS.update({r[1:]: (r, 16, 0) for r in ['esp', 'ebp', 'esi', 'edi']})
 # Operand syntax of objdump's Intel output, matched once per operand.
-_MEMORY_OPERAND = re.compile(r'(?:(byte|word|dword|qword|xmmword) ptr )?(?:(gs|fs):)?\[(.*)\]')
+_MEMORY_OPERAND = re.compile(r'(?:(byte|word|dword|qword|xmmword) ptr )?(?:(gs|fs|cs):)?\[(.*)\]')
 _RELOCATED_IMMEDIATE = re.compile(r'@c?0x[0-9a-f]+')
 _HEX_LITERAL = re.compile(r'0x[0-9a-f]+')
 _PIC_TABLE_LOAD = re.compile(r'dword ptr \[(\w+) \+ 4\*(\w+) ([+-]) (0x[0-9a-f]+)\]')
