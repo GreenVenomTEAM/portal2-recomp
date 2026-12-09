@@ -232,6 +232,10 @@ def translate(pc, insn, entries=frozenset(), callees=None, cases=None, rebase=Fa
     here, after = code_address(pc, rebase), code_address(nxt, rebase)
     if op in ('int3', 'ud2', 'hlt'):
         return f'rt_trap(c, {here}, "{op}");', []
+    if op in ('in', 'out'):
+        # x86 port I/O is privileged and unavailable to the iOS guest; keep the
+        # unsupported path explicit at runtime instead of rejecting the whole lift.
+        return f'rt_trap(c, {here}, "{op}: x86 port I/O unavailable on iOS");', []
     if op == 'push' and args in ('ds', 'es', 'ss', 'cs'):
         # Mémoire plate : sélecteurs utilisateur Linux i386 (__USER_DS 0x7b, __USER_CS 0x73).
         return f'c->esp -= 4; W32(c->esp, {0x73 if args == "cs" else 0x7b}u); {end}', [nxt]
