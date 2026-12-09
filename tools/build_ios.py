@@ -52,6 +52,8 @@ TARGETS = {
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--target', choices=sorted(TARGETS), default='sim')
+    ap.add_argument('--unsigned', action='store_true',
+                    help='leave a device app unsigned for later signing (e.g. by SideStore)')
     ap.add_argument('--opt', default='1', choices=['0', '1', '2', '3'])
     ap.add_argument('--fast-memory', action='store_true', help='-DRT_FAST_MEMORY (see docs/fast-path.md)')
     ap.add_argument('--release', action='store_true',
@@ -116,6 +118,8 @@ def main():
     plugin_sources, _ = build_game.generate_plugins(config, build_dir / 'gen/pe')
     units += [(str(p), generated_flags) for p in plugin_sources]
     identity = subprocess.run(['clang', '--version'], capture_output=True, text=True, check=True).stdout
+    # Object files are reusable only with the same compiler and Apple SDK.
+    identity += f'\nSDK={target["sdk"]}\nSDK_VERSION={sdk_version}\nSDK_PATH={sdk}'
     cache = ios_dir / 'obj'
     objects, compiled, cpu = build_game.compile_units(units, cache, args.jobs, identity)
     print(f'{compiled}/{len(units)} fichiers compilés ({cpu:.0f} s CPU)')
@@ -144,8 +148,10 @@ def main():
     (app / 'launch.args').write_text(''.join(f'{word}\n' for word in launch_args(game, config)))
     if args.target == 'sim':
         subprocess.run(['codesign', '-s', '-', '-f', str(app)], check=True)
-    else:
+    elif not args.unsigned:
         subprocess.run([sys.executable, str(ROOT / 'ios/signing/sign.py'), str(app)], check=True)
+    else:
+        print('signature skipped (--unsigned); sign the resulting IPA with SideStore or another trusted signer')
     size = (app / game['ios_executable']).stat().st_size
     print(f'{app} : exécutable {size / 1e6:.0f} Mo, {time.time() - started:.0f} s au total')
     print(f'rendu Metal : {d3d9metal}' if d3d9metal else 'rendu Metal : absent (OpenGL seulement, voir --d3d9metal)')
