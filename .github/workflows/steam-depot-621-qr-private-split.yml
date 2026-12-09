@@ -1,0 +1,128 @@
+name: Download Portal 2 game data (QR → split private release)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-game-data-621-private
+  cancel-in-progress: false
+
+jobs:
+  download-and-store:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free temporary disk space and prepare folders
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell || true
+          sudo apt-get clean
+          df -h
+          mkdir -p "$RUNNER_TEMP/depotdownloader" "$RUNNER_TEMP/steam-home" "$RUNNER_TEMP/portal2-game-data-621" "$RUNNER_TEMP/release-parts"
+
+      - name: Download official DepotDownloader release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/depotdownloader"
+          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/SteamRE/DepotDownloader/releases/tags/DepotDownloader_3.4.0)"
+          ASSET_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name == "DepotDownloader-linux-x64.zip") | .browser_download_url' | head -n 1)"
+          test -n "$ASSET_URL"
+          curl -fL --retry 3 --retry-delay 2 "$ASSET_URL" -o DepotDownloader.zip
+          unzip -q DepotDownloader.zip
+          chmod +x ./DepotDownloader
+          ./DepotDownloader -V
+
+      - name: Sign in and download Portal 2 game-data depot 621
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "A Steam QR sign-in will appear below."
+          echo "Scan it only with the official Steam Mobile app."
+          echo "Check the confirmation screen before approving the device named DepotDownloader."
+          echo "Do not share screenshots or copy the QR code."
+          echo "No password, Steam Guard code, or persistent-login option is used."
+          echo
+          cd "$RUNNER_TEMP/depotdownloader"
+          HOME="$RUNNER_TEMP/steam-home" ./DepotDownloader \
+            -qr \
+            -app 620 \
+            -depot 621 \
+            -dir "$RUNNER_TEMP/portal2-game-data-621"
+
+      - name: Verify the downloaded Portal 2 game data
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/portal2-game-data-621"
+          echo "Downloaded size:"
+          du -sh "$ROOT"
+          df -h
+          test -d "$ROOT/portal2" || { echo "::error::Missing portal2/ directory"; exit 1; }
+          test -d "$ROOT/platform" || { echo "::error::Missing platform/ directory"; exit 1; }
+          test -s "$ROOT/portal2_dlc2/scripts/editoritems.txt" || {
+            echo "::error::Missing required portal2_dlc2/scripts/editoritems.txt"
+            exit 1
+          }
+          echo "Required Portal 2 data files found."
+          find "$ROOT" -maxdepth 2 -type d | sort | sed -n '1,100p'
+
+      - name: Stream the game folder into GitHub-safe chunks
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/portal2-game-data-621"
+          OUT="$RUNNER_TEMP/release-parts"
+          echo "Creating a tar stream and splitting it into 1,800 MB pieces."
+          echo "Source files are removed as tar consumes them, avoiding a second full-size archive on disk."
+          tar --remove-files -cf - -C "$ROOT" . | split -b 1800M -d -a 3 - "$OUT/portal2-game-data.tar.part-"
+          PARTS=( "$OUT"/portal2-game-data.tar.part-* )
+          test -e "${PARTS[0]}" || { echo "::error::No archive parts were created"; exit 1; }
+          for part in "${PARTS[@]}"; do
+            size="$(stat -c '%s' "$part")"
+            if [ "$size" -ge 2000000000 ]; then
+              echo "::error::Part exceeds GitHub's 2 GB release-asset limit: $part ($size bytes)"
+              exit 1
+            fi
+          done
+          find "$ROOT" -type f -print -quit | grep -q . && {
+            echo "::error::Some source files were not included in the tar stream"
+            exit 1
+          } || true
+          find "$OUT" -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' -print0 | sort -z | xargs -0 sha256sum > "$OUT/SHA256SUMS.txt"
+          echo "Created ${#PARTS[@]} parts:"
+          ls -lh "$OUT"
+          du -sh "$OUT"
+
+      - name: Upload all parts to the private repository release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+          TAG="portal2-game-data-621-$RUN_ID"
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/release-parts"/portal2-game-data.tar.part-* \
+            "$RUNNER_TEMP/release-parts/SHA256SUMS.txt" \
+            --repo "$TARGET_REPO" \
+            --title "Portal 2 game data depot 621 ($RUN_ID)" \
+            --notes "Private personal transfer of Portal 2 depot 621. The tar archive is split into sequential parts under the per-asset size limit. Reassemble by concatenating portal2-game-data.tar.part-000, -001, etc. in lexical order, then extract the resulting tar stream. SHA256SUMS.txt verifies every part. Do not redistribute these game files." \
+            --target main
+          echo "PRIVATE_RELEASE_TAG=$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Uploaded $(find "$RUNNER_TEMP/release-parts" -maxdepth 1 -name 'portal2-game-data.tar.part-*' | wc -l) archive parts to $TARGET_REPO." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary Steam session data
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/steam-home" "$RUNNER_TEMP/depotdownloader"
