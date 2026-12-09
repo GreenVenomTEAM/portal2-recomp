@@ -21,6 +21,7 @@ Each game has its own folder (games.py app_name); Portal 2's is unchanged.
 """
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import games
@@ -30,7 +31,16 @@ DEFAULT_PATH = ROOT / 'config/local.json'
 APP_NAME = games.GAMES['portal2']['app_name']
 # App-owned data, outside the repository: ./uninstall.sh removes this folder.
 SUPPORT = Path.home() / 'Library/Application Support' / APP_NAME
-HOMEBREW = Path('/opt/homebrew')
+def _homebrew_prefix():
+    """Use the active Homebrew installation on either Apple Silicon or Intel."""
+    try:
+        result = subprocess.run(['brew', '--prefix'], check=True, capture_output=True, text=True)
+        return Path(result.stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return Path('/opt/homebrew')
+
+
+HOMEBREW = _homebrew_prefix()
 
 
 # Keys that belong to one game; any other key is shared by every game.
