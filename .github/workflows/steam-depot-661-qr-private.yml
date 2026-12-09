@@ -61,8 +61,8 @@ jobs:
           du -sh "$ROOT"
           echo "Linux module files:"
           find "$ROOT" -type f -name '*.so' | sort | sed -n '1,100p'
-          test -f "$ROOT/bin/linux32/portal2_linux" || {
-            echo "::error::Missing bin/linux32/portal2_linux"
+          test -f "$ROOT/portal2_linux" || {
+            echo "::error::Missing portal2_linux at depot root"
             exit 1
           }
           test -f "$ROOT/bin/linux32/engine.so" || {
