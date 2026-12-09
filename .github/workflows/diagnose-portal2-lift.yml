@@ -99,6 +99,54 @@ jobs:
                           print(f"data-pointer source: {sec['name']} at {m['base'] + sec['addr'] + off:#x}")
           PY
 
+      - name: Validate every manual code root against decoded instruction boundaries
+        shell: bash
+        env:
+          DEPOT_ROOT: ${{ runner.temp }}/depot
+        run: |
+          set -euo pipefail
+          PYTHONPATH=tools python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from lift import module_instructions, executable
+
+          layout = json.loads(Path("build/game/prep/layout.json").read_text())
+          roots = json.loads(Path("config/game-roots.json").read_text())
+          modules = {m["name"]: m for m in layout["modules"]}
+          code_roots = [r for r in roots if ":code:" in r]
+          decoded = {}
+          invalid = []
+          missing = []
+
+          for root in code_roots:
+              name, _, offset = root.split(":", 2)
+              m = modules.get(name)
+              if m is None:
+                  missing.append(root)
+                  continue
+              if name not in decoded:
+                  decoded[name] = module_instructions(m, "objdump")
+              insns = decoded[name]
+              addr = (m["base"] + int(offset, 16)) & 0xffffffff
+              if addr in insns and executable(m, addr):
+                  continue
+              containing = [
+                  (pc, insn[0], insn[1], insn[2])
+                  for pc, insn in insns.items()
+                  if pc < addr < insn[0]
+              ]
+              invalid.append((root, addr, containing[-1] if containing else None))
+
+          print(f"Manual code roots checked: {len(code_roots)}")
+          print(f"Valid instruction-boundary roots: {len(code_roots)-len(invalid)-len(missing)}")
+          print(f"Invalid roots: {len(invalid)}")
+          print(f"Roots with missing modules: {len(missing)}")
+          for root, addr, prev in invalid:
+              print(f"INVALID {root} => {addr:#x}; containing instruction: {prev}")
+          for root in missing:
+              print(f"MISSING MODULE {root}")
+          PY
+
       - name: Inspect ELF mapping and disassemble the actual instruction boundary
         run: |
           set -euo pipefail
