@@ -237,7 +237,7 @@ jobs:
             build/ios/device/obj \
             work/ios-deps \
             | zstd -T0 -3 -o "$OUT/portal2-ios-cache.tar.zst"
-          split -b 1800M -d -a 3 "$OUT/portal2-ios-cache.tar.zst" "$OUT/portal2-ios-cache.tar.zst.part-"
+          split -b 1800m -a 3 "$OUT/portal2-ios-cache.tar.zst" "$OUT/portal2-ios-cache.tar.zst.part-"
           rm "$OUT/portal2-ios-cache.tar.zst"
           (
             cd "$OUT"
