@@ -1,0 +1,109 @@
+name: Diagnose Portal 2 flag-live root
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Check out SourceRecomp
+        uses: actions/checkout@v4
+
+      - name: Download private Portal 2 Linux depot
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          PRIVATE_REPO: GreenVenomTEAM/-
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-linux-depot-661-")))] | .[0].tagName')"
+          test -n "$TAG" && test "$TAG" != null
+          mkdir -p "$RUNNER_TEMP/depot"
+          gh release download "$TAG" --repo "$PRIVATE_REPO" --pattern 'portal2-linux-depot-661.tar.gz' --dir "$RUNNER_TEMP/depot"
+          tar -xzf "$RUNNER_TEMP/depot/portal2-linux-depot-661.tar.gz" -C "$RUNNER_TEMP/depot"
+          test -s "$RUNNER_TEMP/depot/bin/linux32/engine.so"
+
+      - name: Trace engine.so 0x5755e0 and incoming references
+        shell: bash
+        env:
+          DEPOT_ROOT: ${{ runner.temp }}/depot
+        run: |
+          set -euo pipefail
+          mkdir -p config
+          cat > config/local.json <<EOF
+          {
+            "game": "portal2",
+            "linux_root": "$DEPOT_ROOT"
+          }
+          EOF
+          python3 tools/gameprep.py --game portal2 --config config/local.json
+          PYTHONPATH=tools python3 - <<'PY'
+          import json, re, struct
+          from pathlib import Path
+          from lift import module_instructions, code_pointer_roots, executable, module_boundaries
+
+          target = 0x12d755e0
+          layout = json.loads(Path("build/game/prep/layout.json").read_text())
+          roots = json.loads(Path("config/game-roots.json").read_text())
+          modules = {m["name"]: m for m in layout["modules"]}
+          module = next(m for m in layout["modules"]
+                        if any(s["vaddr"] <= target < s["vaddr"] + s["memsz"] for s in m["loads"]))
+          insns = module_instructions(module, "objdump")
+          offset = target - module["base"]
+
+          print("TARGET:", hex(target), "module:", module["name"], "offset:", hex(offset))
+          print("manual config root:", f'{module["name"]}:code:{offset:#x}' in roots)
+          print("ELF function/entry:", target in module["entries"])
+          print("export:", [n for n, a in module.get("exports", {}).items() if a == target])
+          print("symbol:", module.get("names", {}).get(hex(target)))
+          print("ELF data-pointer root:", target in module.get("data_ptrs", []))
+          print("code-pointer root from code scan:", target in code_pointer_roots(module, insns))
+          print("strong module boundary:", target in module_boundaries(module))
+          print("decoded boundary:", target in insns)
+          print("\n=== Instructions around target ===")
+          for pc, insn in sorted(insns.items()):
+              if target - 0x50 <= pc <= target + 0x80:
+                  print(f"{pc:#010x}: {insn[1]:8s} {insn[2]:45s} -> {insn[0]:#010x}")
+
+          print("\n=== Direct incoming control-flow edges ===")
+          incoming = []
+          for pc, (nxt, op, args) in insns.items():
+              if op in ("call", "jmp") or (op.startswith("j") and op != "jecxz"):
+                  m = re.match(r"(0x[0-9a-f]+)", args)
+                  if m and int(m[1], 16) == target:
+                      incoming.append((pc, op, args))
+          for pc, op, args in incoming:
+              print(f"{pc:#010x}: {op} {args}")
+          print("direct edge count:", len(incoming))
+
+          print("\n=== Code references carrying target as immediate ===")
+          refs = []
+          for pc, (_, op, args) in insns.items():
+              if op in ("push", "mov", "cmp", "test", "add", "sub", "lea"):
+                  if target in [int(x, 16) for x in re.findall(r"0x[0-9a-f]+", args)]:
+                      refs.append((pc, op, args))
+          for pc, op, args in refs[:100]:
+              print(f"{pc:#010x}: {op} {args}")
+          print("immediate reference count:", len(refs))
+
+          print("\n=== Data pointers to target in engine.so ===")
+          from elfprep import Elf
+          elf = Elf(module["image"], module["base"], module["modid"])
+          data_refs = []
+          for sec in elf.secs.values():
+              if sec["type"] != 1 or not (sec["flags"] & 2) or (sec["flags"] & 4):
+                  continue
+              first = (-sec["addr"]) & 3
+              for off in range(first, sec["size"] - 3, 4):
+                  value = struct.unpack_from("<I", elf.data, sec["off"] + off)[0]
+                  if value == target:
+                      data_refs.append((sec["name"], module["base"] + sec["addr"] + off))
+          for sec, address in data_refs[:100]:
+              print(f"{sec} at {address:#010x}")
+          print("data pointer count:", len(data_refs))
+          PY
