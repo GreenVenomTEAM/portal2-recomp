@@ -1,0 +1,120 @@
+name: Download Portal 2 Linux depot 661 (QR → private repo)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-depot-661-private
+  cancel-in-progress: false
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Prepare temporary directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/depotdownloader" "$RUNNER_TEMP/steam-home" "$RUNNER_TEMP/portal2-linux-depot-661"
+
+      - name: Download official DepotDownloader release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/depotdownloader"
+          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/SteamRE/DepotDownloader/releases/tags/DepotDownloader_3.4.0)"
+          ASSET_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name == "DepotDownloader-linux-x64.zip") | .browser_download_url' | head -n 1)"
+          test -n "$ASSET_URL"
+          curl -fL --retry 3 --retry-delay 2 "$ASSET_URL" -o DepotDownloader.zip
+          unzip -q DepotDownloader.zip
+          chmod +x ./DepotDownloader
+          ./DepotDownloader -V
+
+      - name: Sign in and download Portal 2 Linux depot 661
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "A Steam QR sign-in will appear below."
+          echo "Scan it only with the official Steam Mobile app."
+          echo "Check the confirmation screen before approving the device named DepotDownloader."
+          echo "Do not share screenshots or copy the QR code."
+          echo "No password, Steam Guard code, or persistent-login option is used."
+          echo
+          cd "$RUNNER_TEMP/depotdownloader"
+          HOME="$RUNNER_TEMP/steam-home" ./DepotDownloader \
+            -qr \
+            -app 620 \
+            -depot 661 \
+            -os linux \
+            -dir "$RUNNER_TEMP/portal2-linux-depot-661"
+
+      - name: Verify Portal 2 Linux depot
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/portal2-linux-depot-661"
+          echo "Downloaded size:"
+          du -sh "$ROOT"
+          echo "Linux module files:"
+          find "$ROOT" -type f -name '*.so' | sort | sed -n '1,100p'
+          test -f "$ROOT/bin/linux32/portal2_linux" || {
+            echo "::error::Missing bin/linux32/portal2_linux"
+            exit 1
+          }
+          test -f "$ROOT/bin/linux32/engine.so" || {
+            echo "::error::Missing bin/linux32/engine.so"
+            exit 1
+          }
+          test -f "$ROOT/bin/linux32/filesystem_stdio.so" || {
+            echo "::error::Missing bin/linux32/filesystem_stdio.so"
+            exit 1
+          }
+          test -d "$ROOT/portal2/bin/linux32" || {
+            echo "::error::Missing portal2/bin/linux32"
+            exit 1
+          }
+          COUNT="$(find "$ROOT" -type f -name '*.so' | wc -l)"
+          test "$COUNT" -ge 5 || {
+            echo "::error::Expected Linux shared libraries were not found (only $COUNT .so files)"
+            exit 1
+          }
+          echo "Portal 2 Linux depot verification passed: $COUNT shared libraries."
+
+      - name: Archive depot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/portal2-linux-depot-661.tar.gz" \
+            -C "$RUNNER_TEMP/portal2-linux-depot-661" .
+          sha256sum "$RUNNER_TEMP/portal2-linux-depot-661.tar.gz"
+          ls -lh "$RUNNER_TEMP/portal2-linux-depot-661.tar.gz"
+
+      - name: Upload archive to the private repository release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+          TAG="portal2-linux-depot-661-$RUN_ID"
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/portal2-linux-depot-661.tar.gz#portal2-linux-depot-661.tar.gz" \
+            --repo "$TARGET_REPO" \
+            --title "Portal 2 Linux depot 661 ($RUN_ID)" \
+            --notes "Portal 2 Linux depot 661 downloaded through the owner's Steam QR sign-in. Private transfer archive. SHA-256 is printed in the source workflow log." \
+            --target main
+
+      - name: Remove temporary Steam session data
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/steam-home" "$RUNNER_TEMP/depotdownloader"
