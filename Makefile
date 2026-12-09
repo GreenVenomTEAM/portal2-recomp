@@ -10,7 +10,7 @@ LOCAL := $(shell $(PYTHON) tools/localconfig.py --make host_prefix linux_root --
 local_value = $(subst %20, ,$(patsubst $(1)=%,%,$(filter $(1)=%,$(LOCAL))))
 # Bibliothèques hôtes ARM64 des ponts natifs ; partagées avec tools/build_game.py
 # (localconfig.host_flags).
-HOST_PREFIX := $(or $(P2_HOST_PREFIX),$(call local_value,host_prefix),/opt/homebrew)
+HOST_PREFIX := $(or $(P2_HOST_PREFIX),$(call local_value,host_prefix),$(shell brew --prefix 2>/dev/null),/opt/homebrew)
 HOST_CFLAGS = -I"$(HOST_PREFIX)/include" -I"$(HOST_PREFIX)/include/freetype2" -DGL_SILENCE_DEPRECATION -DOPENAL_DEPRECATED= -DAL_SILENCE_DEPRECATION
 HOST_LIBS = -L"$(HOST_PREFIX)/lib" -Wl,-rpath,"$(HOST_PREFIX)/lib" -lSDL2 -lfreetype -lfontconfig -liconv -framework OpenGL -framework OpenAL -lobjc
 CFLAGS += $(HOST_CFLAGS)
