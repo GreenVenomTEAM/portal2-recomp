@@ -136,7 +136,7 @@ jobs:
           config = {"game": "portal2", "linux_root": os.environ["DEPOT_ROOT"]}
           Path("config/local.json").write_text(json.dumps(config, indent=2) + "\n")
           PY
-          DEPOT_SHA="$(shasum -a 256 "$DEPOT_ARCHIVE" | awk '{print $1}')"
+          DEPOT_SHA="$(shasum -a 256 "$DEPOT_ARCHIVE" tools/gameprep.py tools/elfprep.py tools/games.py | shasum -a 256 | awk '{print $1}')"
           STAMP="build/game/prep/.source-depot-sha256"
           if [ -s build/game/prep/layout.json ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$DEPOT_SHA" ]; then
             echo "Prepared ELF images match this exact Linux depot; preserving their timestamps for the generated-C cache."
