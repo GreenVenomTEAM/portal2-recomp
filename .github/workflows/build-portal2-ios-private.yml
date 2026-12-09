@@ -82,9 +82,11 @@ jobs:
           set -euo pipefail
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-          EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION"
+          DEPS_SHA="$(shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | shasum -a 256 | awk '{print $1}')"
+          EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION|deps-$DEPS_SHA"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
+          echo "IOS_DEPS_SHA=$DEPS_SHA" >> "$GITHUB_ENV"
 
           CACHE_TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft \
             --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-ios-cache-")))] | .[0].tagName')"
@@ -223,7 +225,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          printf '%s|iphoneos-%s' "$XCODE_VERSION" "$IOS_SDK_VERSION" > build/portal2-ios-cache.meta
+          printf '%s|iphoneos-%s|deps-%s' "$XCODE_VERSION" "$IOS_SDK_VERSION" "$IOS_DEPS_SHA" > build/portal2-ios-cache.meta
 
           OUT="$RUNNER_TEMP/portal2-cache-upload"
           mkdir -p "$OUT"
