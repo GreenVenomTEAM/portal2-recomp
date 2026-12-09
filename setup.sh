@@ -165,7 +165,9 @@ find_depot() {  # app id, depot id -> folder written by the Steam console's down
 }
 
 # --- Checks ---------------------------------------------------------------
-[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "this builds for Apple silicon: run it on an arm64 Mac"
+if [ $DETECT = 0 ]; then
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "this builds for Apple silicon: run it on an arm64 Mac"
+fi
 step "Checking tools"
 xcode-select -p >/dev/null 2>&1 || die "Xcode command line tools missing: xcode-select --install"
 need python3 "It comes with the Xcode command line tools: xcode-select --install"
