@@ -325,6 +325,12 @@ def translate(pc, insn, entries=frozenset(), callees=None, cases=None, rebase=Fa
         code = 'PUSH(c, get_eflags(c, &f));'
     elif op == 'popfd' and not operands:
         code = 'a = POP(c); set_eflags(c, &f, a);'
+    elif op == 'stc' and not operands:
+        code = 'f.cf = 1;'
+    elif op == 'clc' and not operands:
+        code = 'f.cf = 0;'
+    elif op == 'cmc' and not operands:
+        code = 'f.cf = !f.cf;'
     elif op == 'cpuid' and not operands:
         code = 'rt_cpuid(c);'
     elif op == 'rdtsc' and not operands:
