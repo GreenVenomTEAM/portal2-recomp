@@ -827,7 +827,7 @@ static void *gamma_vtbl[119], *gamma_chain_vtbl[10];
 static struct { unsigned library_calls, window_calls; void *window; uint16_t last[768]; } gamma_seen;
 static uint32_t gamma_windowed = 1;
 static void *gamma_window_ptr = &fake_window;
-static void gamma_set(void *self, uint32_t chain, uint32_t flags, const uint16_t *ramp) {
+static void gamma_set(void *self, uint32_t chain, uint32_t flags, const void *ramp) {
     (void)self; (void)chain; (void)flags; assert(ramp); ++gamma_seen.library_calls;
 }
 static Fake gamma_chain;
