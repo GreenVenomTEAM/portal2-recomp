@@ -144,7 +144,7 @@ static void t_IDirect3D9Ex_EnumAdapterModesEx(CPU *c, void *self, uint32_t a) {
     uint32_t g_pMode = R32(a + 12);
     void *a_pFilter = d3d9_in(c, g_pFilter, (uint64_t)(12));
     void *a_pMode = d3d9_out(c, g_pMode, (uint64_t)(24));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t, void *))D3D9_VTBL(self)[18])(self, a_Adapter, a_pFilter, a_Mode, a_pMode));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t, void *))D3D9_VTBL(self)[18])(self, a_Adapter, a_pFilter, a_Mode, a_pMode));
     c->eax = (uint32_t)hr;
 }
 
@@ -170,7 +170,7 @@ static void t_IDirect3D9Ex_GetAdapterModeCountEx(CPU *c, void *self, uint32_t a)
     uint32_t a_Adapter = R32(a + 0);
     uint32_t g_pFilter = R32(a + 4);
     void *a_pFilter = d3d9_in(c, g_pFilter, (uint64_t)(12));
-    c->eax = D3D9_HOST(((uint32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[17])(self, a_Adapter, a_pFilter));
+    c->eax = D3D9_HOST(((uint32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[17])(self, a_Adapter, a_pFilter));
 }
 
 static void t_IDirect3DBaseTexture9_GenerateMipSubLevels(CPU *c, void *self, uint32_t a) {
@@ -208,7 +208,7 @@ static void t_IDirect3DCubeTexture9_AddDirtyRect(CPU *c, void *self, uint32_t a)
     uint32_t a_FaceType = R32(a + 0);
     uint32_t g_pDirtyRect = R32(a + 4);
     void *a_pDirtyRect = d3d9_in(c, g_pDirtyRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[21])(self, a_FaceType, a_pDirtyRect));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[21])(self, a_FaceType, a_pDirtyRect));
     c->eax = (uint32_t)hr;
 }
 
@@ -251,7 +251,7 @@ static void t_IDirect3DDevice9_Clear(CPU *c, void *self, uint32_t a) {
     uint32_t a_Stencil = R32(a + 20);
     float a_Z = d3d9_f32(g_Z);
     void *a_pRects = d3d9_in(c, g_pRects, (uint64_t)(a_Count*16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t, uint32_t, float, uint32_t))D3D9_VTBL(self)[43])(self, a_Count, a_pRects, a_Flags, a_Color, a_Z, a_Stencil));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t, uint32_t, float, uint32_t))D3D9_VTBL(self)[43])(self, a_Count, a_pRects, a_Flags, a_Color, a_Z, a_Stencil));
     c->eax = (uint32_t)hr;
 }
 
@@ -261,7 +261,7 @@ static void t_IDirect3DDevice9_ColorFill(CPU *c, void *self, uint32_t a) {
     uint32_t a_color = R32(a + 8);
     void *a_pSurface = d3d9_iface_in(c, g_pSurface, 0x800u);
     void *a_pRect = d3d9_in(c, g_pRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, uint32_t))D3D9_VTBL(self)[35])(self, a_pSurface, a_pRect, a_color));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, const void *, uint32_t))D3D9_VTBL(self)[35])(self, a_pSurface, a_pRect, a_color));
     c->eax = (uint32_t)hr;
 }
 
@@ -477,7 +477,7 @@ static void t_IDirect3DDevice9_DrawIndexedPrimitiveUP(CPU *c, void *self, uint32
     uint32_t a_VertexStreamZeroStride = R32(a + 28);
     void *a_pIndexData = d3d9_in(c, g_pIndexData, (uint64_t)((uint64_t)d3d9_vertex_count(a_PrimitiveType,a_PrimitiveCount)*d3d9_index_size(a_IndexDataFormat)));
     void *a_pVertexStreamZeroData = d3d9_in(c, g_pVertexStreamZeroData, (uint64_t)(((uint64_t)a_MinVertexIndex+a_NumVertices)*a_VertexStreamZeroStride));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[84])(self, a_PrimitiveType, a_MinVertexIndex, a_NumVertices, a_PrimitiveCount, a_pIndexData, a_IndexDataFormat, a_pVertexStreamZeroData, a_VertexStreamZeroStride));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, const void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[84])(self, a_PrimitiveType, a_MinVertexIndex, a_NumVertices, a_PrimitiveCount, a_pIndexData, a_IndexDataFormat, a_pVertexStreamZeroData, a_VertexStreamZeroStride));
     c->eax = (uint32_t)hr;
 }
 
@@ -495,7 +495,7 @@ static void t_IDirect3DDevice9_DrawPrimitiveUP(CPU *c, void *self, uint32_t a) {
     uint32_t g_pVertexStreamZeroData = R32(a + 8);
     uint32_t a_VertexStreamZeroStride = R32(a + 12);
     void *a_pVertexStreamZeroData = d3d9_in(c, g_pVertexStreamZeroData, (uint64_t)((uint64_t)d3d9_vertex_count(a_PrimitiveType,a_PrimitiveCount)*a_VertexStreamZeroStride));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *, uint32_t))D3D9_VTBL(self)[83])(self, a_PrimitiveType, a_PrimitiveCount, a_pVertexStreamZeroData, a_VertexStreamZeroStride));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[83])(self, a_PrimitiveType, a_PrimitiveCount, a_pVertexStreamZeroData, a_VertexStreamZeroStride));
     c->eax = (uint32_t)hr;
 }
 
@@ -874,7 +874,7 @@ static void t_IDirect3DDevice9_MultiplyTransform(CPU *c, void *self, uint32_t a)
     uint32_t a_State = R32(a + 0);
     uint32_t g_pMatrix = R32(a + 4);
     void *a_pMatrix = d3d9_in(c, g_pMatrix, (uint64_t)(64));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[46])(self, a_State, a_pMatrix));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[46])(self, a_State, a_pMatrix));
     c->eax = (uint32_t)hr;
 }
 
@@ -887,7 +887,7 @@ static void t_IDirect3DDevice9_Present(CPU *c, void *self, uint32_t a) {
     void *a_pDestRect = d3d9_in(c, g_pDestRect, (uint64_t)(16));
     void *a_hDestWindowOverride = d3d9_hwnd(c, g_hDestWindowOverride);
     const void *a_pDirtyRegion = d3d9_rgndata(c, g_pDirtyRegion);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *, const void *))D3D9_VTBL(self)[17])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, const void *, void *, const void *))D3D9_VTBL(self)[17])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion));
     c->eax = (uint32_t)hr;
 }
 
@@ -916,14 +916,14 @@ static void t_IDirect3DDevice9_SetClipPlane(CPU *c, void *self, uint32_t a) {
     uint32_t a_Index = R32(a + 0);
     uint32_t g_pPlane = R32(a + 4);
     void *a_pPlane = d3d9_in(c, g_pPlane, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[55])(self, a_Index, a_pPlane));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[55])(self, a_Index, a_pPlane));
     c->eax = (uint32_t)hr;
 }
 
 static void t_IDirect3DDevice9_SetClipStatus(CPU *c, void *self, uint32_t a) {
     uint32_t g_pClipStatus = R32(a + 0);
     void *a_pClipStatus = d3d9_in(c, g_pClipStatus, (uint64_t)(8));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[62])(self, a_pClipStatus));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[62])(self, a_pClipStatus));
     c->eax = (uint32_t)hr;
 }
 
@@ -982,14 +982,14 @@ static void t_IDirect3DDevice9_SetLight(CPU *c, void *self, uint32_t a) {
     uint32_t a_Index = R32(a + 0);
     uint32_t g_pLight = R32(a + 4);
     void *a_pLight = d3d9_in(c, g_pLight, (uint64_t)(104));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[51])(self, a_Index, a_pLight));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[51])(self, a_Index, a_pLight));
     c->eax = (uint32_t)hr;
 }
 
 static void t_IDirect3DDevice9_SetMaterial(CPU *c, void *self, uint32_t a) {
     uint32_t g_pMaterial = R32(a + 0);
     void *a_pMaterial = d3d9_in(c, g_pMaterial, (uint64_t)(68));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[49])(self, a_pMaterial));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[49])(self, a_pMaterial));
     c->eax = (uint32_t)hr;
 }
 
@@ -1004,7 +1004,7 @@ static void t_IDirect3DDevice9_SetPaletteEntries(CPU *c, void *self, uint32_t a)
     uint32_t a_PaletteNumber = R32(a + 0);
     uint32_t g_pEntries = R32(a + 4);
     void *a_pEntries = d3d9_in(c, g_pEntries, (uint64_t)(1024));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[71])(self, a_PaletteNumber, a_pEntries));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[71])(self, a_PaletteNumber, a_pEntries));
     c->eax = (uint32_t)hr;
 }
 
@@ -1020,7 +1020,7 @@ static void t_IDirect3DDevice9_SetPixelShaderConstantB(CPU *c, void *self, uint3
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_BoolCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_BoolCount*4));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[113])(self, a_StartRegister, a_pConstantData, a_BoolCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[113])(self, a_StartRegister, a_pConstantData, a_BoolCount));
     c->eax = (uint32_t)hr;
 }
 
@@ -1029,7 +1029,7 @@ static void t_IDirect3DDevice9_SetPixelShaderConstantF(CPU *c, void *self, uint3
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_Vector4fCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_Vector4fCount*16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[109])(self, a_StartRegister, a_pConstantData, a_Vector4fCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[109])(self, a_StartRegister, a_pConstantData, a_Vector4fCount));
     c->eax = (uint32_t)hr;
 }
 
@@ -1038,7 +1038,7 @@ static void t_IDirect3DDevice9_SetPixelShaderConstantI(CPU *c, void *self, uint3
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_Vector4iCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_Vector4iCount*16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[111])(self, a_StartRegister, a_pConstantData, a_Vector4iCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[111])(self, a_StartRegister, a_pConstantData, a_Vector4iCount));
     c->eax = (uint32_t)hr;
 }
 
@@ -1068,7 +1068,7 @@ static void t_IDirect3DDevice9_SetSamplerState(CPU *c, void *self, uint32_t a) {
 static void t_IDirect3DDevice9_SetScissorRect(CPU *c, void *self, uint32_t a) {
     uint32_t g_pRect = R32(a + 0);
     void *a_pRect = d3d9_in(c, g_pRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[75])(self, a_pRect));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[75])(self, a_pRect));
     c->eax = (uint32_t)hr;
 }
 
@@ -1115,7 +1115,7 @@ static void t_IDirect3DDevice9_SetTransform(CPU *c, void *self, uint32_t a) {
     uint32_t a_State = R32(a + 0);
     uint32_t g_pMatrix = R32(a + 4);
     void *a_pMatrix = d3d9_in(c, g_pMatrix, (uint64_t)(64));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *))D3D9_VTBL(self)[44])(self, a_State, a_pMatrix));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *))D3D9_VTBL(self)[44])(self, a_State, a_pMatrix));
     c->eax = (uint32_t)hr;
 }
 
@@ -1138,7 +1138,7 @@ static void t_IDirect3DDevice9_SetVertexShaderConstantB(CPU *c, void *self, uint
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_BoolCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_BoolCount*4));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[98])(self, a_StartRegister, a_pConstantData, a_BoolCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[98])(self, a_StartRegister, a_pConstantData, a_BoolCount));
     c->eax = (uint32_t)hr;
 }
 
@@ -1147,7 +1147,7 @@ static void t_IDirect3DDevice9_SetVertexShaderConstantF(CPU *c, void *self, uint
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_Vector4fCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_Vector4fCount*16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[94])(self, a_StartRegister, a_pConstantData, a_Vector4fCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[94])(self, a_StartRegister, a_pConstantData, a_Vector4fCount));
     c->eax = (uint32_t)hr;
 }
 
@@ -1156,14 +1156,14 @@ static void t_IDirect3DDevice9_SetVertexShaderConstantI(CPU *c, void *self, uint
     uint32_t g_pConstantData = R32(a + 4);
     uint32_t a_Vector4iCount = R32(a + 8);
     void *a_pConstantData = d3d9_in(c, g_pConstantData, (uint64_t)((uint64_t)a_Vector4iCount*16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, void *, uint32_t))D3D9_VTBL(self)[96])(self, a_StartRegister, a_pConstantData, a_Vector4iCount));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, const void *, uint32_t))D3D9_VTBL(self)[96])(self, a_StartRegister, a_pConstantData, a_Vector4iCount));
     c->eax = (uint32_t)hr;
 }
 
 static void t_IDirect3DDevice9_SetViewport(CPU *c, void *self, uint32_t a) {
     uint32_t g_pViewport = R32(a + 0);
     void *a_pViewport = d3d9_in(c, g_pViewport, (uint64_t)(24));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[47])(self, a_pViewport));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[47])(self, a_pViewport));
     c->eax = (uint32_t)hr;
 }
 
@@ -1182,7 +1182,7 @@ static void t_IDirect3DDevice9_StretchRect(CPU *c, void *self, uint32_t a) {
     void *a_pSourceRect = d3d9_in(c, g_pSourceRect, (uint64_t)(16));
     void *a_pDestSurface = d3d9_iface_in(c, g_pDestSurface, 0x800u);
     void *a_pDestRect = d3d9_in(c, g_pDestRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *, void *, uint32_t))D3D9_VTBL(self)[34])(self, a_pSourceSurface, a_pSourceRect, a_pDestSurface, a_pDestRect, a_Filter));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, const void *, void *, const void *, uint32_t))D3D9_VTBL(self)[34])(self, a_pSourceSurface, a_pSourceRect, a_pDestSurface, a_pDestRect, a_Filter));
     c->eax = (uint32_t)hr;
 }
 
@@ -1201,7 +1201,7 @@ static void t_IDirect3DDevice9_UpdateSurface(CPU *c, void *self, uint32_t a) {
     void *a_pSourceRect = d3d9_in(c, g_pSourceRect, (uint64_t)(16));
     void *a_pDestinationSurface = d3d9_iface_in(c, g_pDestinationSurface, 0x800u);
     void *a_pDestPoint = d3d9_in(c, g_pDestPoint, (uint64_t)(8));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *, void *))D3D9_VTBL(self)[30])(self, a_pSourceSurface, a_pSourceRect, a_pDestinationSurface, a_pDestPoint));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, const void *, void *, const void *))D3D9_VTBL(self)[30])(self, a_pSourceSurface, a_pSourceRect, a_pDestinationSurface, a_pDestPoint));
     c->eax = (uint32_t)hr;
 }
 
@@ -1331,7 +1331,7 @@ static void t_IDirect3DDevice9Ex_PresentEx(CPU *c, void *self, uint32_t a) {
     void *a_pDestRect = d3d9_in(c, g_pDestRect, (uint64_t)(16));
     void *a_hDestWindowOverride = d3d9_hwnd(c, g_hDestWindowOverride);
     const void *a_pDirtyRegion = d3d9_rgndata(c, g_pDirtyRegion);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *, const void *, uint32_t))D3D9_VTBL(self)[121])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion, a_dwFlags));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, const void *, void *, const void *, uint32_t))D3D9_VTBL(self)[121])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion, a_dwFlags));
     c->eax = (uint32_t)hr;
 }
 
@@ -1352,7 +1352,7 @@ static void t_IDirect3DDevice9Ex_SetConvolutionMonoKernel(CPU *c, void *self, ui
     uint32_t g_columns = R32(a + 12);
     void *a_rows = d3d9_in(c, g_rows, (uint64_t)(4*a_width));
     void *a_columns = d3d9_in(c, g_columns, (uint64_t)(4*a_height));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *, void *))D3D9_VTBL(self)[119])(self, a_width, a_height, a_rows, a_columns));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, const void *, const void *))D3D9_VTBL(self)[119])(self, a_width, a_height, a_rows, a_columns));
     c->eax = (uint32_t)hr;
 }
 
@@ -1420,7 +1420,7 @@ static void t_IDirect3DQuery9_GetType(CPU *c, void *self, uint32_t a) {
 static void t_IDirect3DResource9_FreePrivateData(CPU *c, void *self, uint32_t a) {
     uint32_t g_refguid = R32(a + 0);
     void *a_refguid = d3d9_in(c, g_refguid, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[6])(self, a_refguid));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[6])(self, a_refguid));
     c->eax = (uint32_t)hr;
 }
 
@@ -1444,7 +1444,7 @@ static void t_IDirect3DResource9_GetPrivateData(CPU *c, void *self, uint32_t a) 
     void *a_refguid = d3d9_in(c, g_refguid, (uint64_t)(16));
     void *a_pData = d3d9_out(c, g_pData, (uint64_t)(d3d9_deref(c, g_pSizeOfData)));
     void *a_pSizeOfData = d3d9_out(c, g_pSizeOfData, (uint64_t)(4));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *))D3D9_VTBL(self)[5])(self, a_refguid, a_pData, a_pSizeOfData));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, void *, void *))D3D9_VTBL(self)[5])(self, a_refguid, a_pData, a_pSizeOfData));
     c->eax = (uint32_t)hr;
 }
 
@@ -1547,7 +1547,7 @@ static void t_IDirect3DSwapChain9_Present(CPU *c, void *self, uint32_t a) {
     void *a_pDestRect = d3d9_in(c, g_pDestRect, (uint64_t)(16));
     void *a_hDestWindowOverride = d3d9_hwnd(c, g_hDestWindowOverride);
     const void *a_pDirtyRegion = d3d9_rgndata(c, g_pDirtyRegion);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *, const void *, uint32_t))D3D9_VTBL(self)[3])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion, a_dwFlags));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, const void *, void *, const void *, uint32_t))D3D9_VTBL(self)[3])(self, a_pSourceRect, a_pDestRect, a_hDestWindowOverride, a_pDirtyRegion, a_dwFlags));
     c->eax = (uint32_t)hr;
 }
 
@@ -1570,7 +1570,7 @@ static void t_IDirect3DSwapChain9Ex_GetLastPresentCount(CPU *c, void *self, uint
 static void t_IDirect3DTexture9_AddDirtyRect(CPU *c, void *self, uint32_t a) {
     uint32_t g_pDirtyRect = R32(a + 0);
     void *a_pDirtyRect = d3d9_in(c, g_pDirtyRect, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[21])(self, a_pDirtyRect));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[21])(self, a_pDirtyRect));
     c->eax = (uint32_t)hr;
 }
 
@@ -1626,7 +1626,7 @@ static void t_IDirect3DVertexShader9_GetFunction(CPU *c, void *self, uint32_t a)
 static void t_IDirect3DVolume9_FreePrivateData(CPU *c, void *self, uint32_t a) {
     uint32_t g_refguid = R32(a + 0);
     void *a_refguid = d3d9_in(c, g_refguid, (uint64_t)(16));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[6])(self, a_refguid));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[6])(self, a_refguid));
     c->eax = (uint32_t)hr;
 }
 
@@ -1652,14 +1652,14 @@ static void t_IDirect3DVolume9_GetPrivateData(CPU *c, void *self, uint32_t a) {
     void *a_refguid = d3d9_in(c, g_refguid, (uint64_t)(16));
     void *a_pData = d3d9_out(c, g_pData, (uint64_t)(d3d9_deref(c, g_pSizeOfData)));
     void *a_pSizeOfData = d3d9_out(c, g_pSizeOfData, (uint64_t)(4));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *, void *, void *))D3D9_VTBL(self)[5])(self, a_refguid, a_pData, a_pSizeOfData));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, void *, void *))D3D9_VTBL(self)[5])(self, a_refguid, a_pData, a_pSizeOfData));
     c->eax = (uint32_t)hr;
 }
 
 static void t_IDirect3DVolumeTexture9_AddDirtyBox(CPU *c, void *self, uint32_t a) {
     uint32_t g_pDirtyBox = R32(a + 0);
     void *a_pDirtyBox = d3d9_in(c, g_pDirtyBox, (uint64_t)(24));
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, void *))D3D9_VTBL(self)[21])(self, a_pDirtyBox));
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *))D3D9_VTBL(self)[21])(self, a_pDirtyBox));
     c->eax = (uint32_t)hr;
 }
 
