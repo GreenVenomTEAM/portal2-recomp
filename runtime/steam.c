@@ -407,7 +407,7 @@ static int virtual_bridge(CPU *c, const char *name, uint32_t table, long iface) 
         if (!host) fail(c, "Steam: %s called on an object that is not a %s proxy", name, interface_version((size_t)iface));
         void *fn = (*(void ***)host)[which];
         // SteamParamStringArray_t i386 { const char **m_ppStrings; int32 m_nNumStrings; }
-        typedef struct { const char **strings; int32_t count; } Strings;
+        typedef SteamParamStringArray Strings;
         Strings arrays[2]; const char *items[2][64];
         #define Q(o) ((uint64_t)R32(a + (o)) | (uint64_t)R32(a + (o) + 4) << 32)
         #define S(o) steam_in_string(c, R32(a + (o)))
