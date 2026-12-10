@@ -98,8 +98,8 @@ static void t_IDirect3D9_GetAdapterIdentifier(CPU *c, void *self, uint32_t a) {
     uint32_t a_Adapter = R32(a + 0);
     uint32_t a_Flags = R32(a + 4);
     uint32_t g_pIdentifier = R32(a + 8);
-    D3d9HostAdapterId h_pIdentifier; void *a_pIdentifier = d3d9_adapter_id_in(c, g_pIdentifier, &h_pIdentifier);
-    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, void *))D3D9_VTBL(self)[5])(self, a_Adapter, a_Flags, a_pIdentifier));
+    D3d9HostAdapterId h_pIdentifier; D3d9HostAdapterId *a_pIdentifier = d3d9_adapter_id_in(c, g_pIdentifier, &h_pIdentifier);
+    int32_t hr = D3D9_HOST(((int32_t (*)(void *, uint32_t, uint32_t, D3d9HostAdapterId *))D3D9_VTBL(self)[5])(self, a_Adapter, a_Flags, a_pIdentifier));
     if (hr >= 0) d3d9_adapter_id_out(c, g_pIdentifier, &h_pIdentifier);
     c->eax = (uint32_t)hr;
 }
