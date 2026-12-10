@@ -65,7 +65,7 @@ jobs:
                   b = buf.read(1)
                   if not b:
                       raise ValueError("Unexpected end of VPK directory tree while reading string")
-                  if b == b"\\0":
+                  if b == b"\0":
                       return data.decode("utf-8", "replace")
                   data.extend(b)
                   if len(data) > 1024 * 1024:
@@ -124,7 +124,7 @@ jobs:
               return version, entries
 
           audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus"}
-          voice_re = re.compile(r"(^|/)sound/vo(/|_)|(^|/)vo(/|_)|voice|vo\\d", re.I)
+          voice_re = re.compile(r"(^|/)sound/vo(/|_)|(^|/)vo(/|_)|voice|vo\d", re.I)
           vpk_reports = []
           errors = []
           total_entries = sound_count = voice_count = voice_audio_count = 0
@@ -181,7 +181,7 @@ jobs:
           }
           out = Path(os.environ["RUNNER_TEMP"]) / "reports"
           out.mkdir(exist_ok=True)
-          (out / "portal2-voice-inventory.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+          (out / "portal2-voice-inventory.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
           lines = [
               "PORTAL 2 — VOICE / SOUND VPK INVENTORY",
@@ -206,8 +206,8 @@ jobs:
               lines.extend(f"{e['archive']}: {e['error']}" for e in errors)
           if not vpk_reports:
               lines += ["", "No parseable *_dir.vpk index was found. Check the errors section and archive layout."]
-          (out / "portal2-voice-inventory.txt").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
-          print("\\n".join(lines[:40]))
+          (out / "portal2-voice-inventory.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("\n".join(lines[:40]))
           if not vpk_reports:
               raise SystemExit("No VPK directory indexes could be parsed; see report for details")
           PY
