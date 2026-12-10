@@ -21,6 +21,7 @@ Each game has its own folder (games.py app_name); Portal 2's is unchanged.
 """
 import json
 import os
+import platform
 import subprocess
 from pathlib import Path
 
@@ -37,7 +38,8 @@ def _homebrew_prefix():
         result = subprocess.run(['brew', '--prefix'], check=True, capture_output=True, text=True)
         return Path(result.stdout.strip())
     except (OSError, subprocess.CalledProcessError):
-        return Path('/opt/homebrew')
+        # Homebrew's default prefix differs between Apple Silicon and Intel.
+        return Path('/opt/homebrew' if platform.machine() == 'arm64' else '/usr/local')
 
 
 HOMEBREW = _homebrew_prefix()
