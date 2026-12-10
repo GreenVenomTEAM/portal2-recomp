@@ -705,8 +705,8 @@ static void libc_dir(CPU *c, int op) {
         RtDirEntry *entry = &s->entries[s->position];
         fprintf(stderr, "[dir-handle] readdir handle=%08x position=%zu count=%zu name=%s wide=%d\\n", s->handle, s->position, s->entry_count, entry->name, wide);
         if (strlen(entry->name) > 255) { errno = ENAMETOOLONG; rt_save_errno(c); return; }
-        fprintf(stderr, "[dir-inode-debug] name=%s ino=%llu hex=%llx limit=%u wide=%d\\n", entry->name, (unsigned long long)entry->ino, (unsigned long long)entry->ino, UINT32_MAX, wide);
-        if (!wide && entry->ino > UINT32_MAX) { ++s->position; errno = EOVERFLOW; rt_save_errno(c); return; }
+        // Match runtime/stat.c: the i386 non-wide stat layout exposes the low 32 inode bits.
+        // Keep readdir consistent instead of failing on 64-bit host filesystem inode numbers.
         uint32_t *slot = wide ? &s->dirent64 : &s->dirent;
         if (!*slot) *slot = rt_alloc(rt_dirent_size(wide, 255));
         if (!*slot) { errno = ENOMEM; rt_save_errno(c); return; }
