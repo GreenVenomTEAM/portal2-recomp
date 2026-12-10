@@ -162,7 +162,7 @@ static int32_t dev_get_texture(void *self, uint32_t stage, void **out) {
     *out = t;
     return 0;
 }
-static int32_t dev_set_texture(void *self, uint32_t stage, Fake *t) { (void)self; seen.bound[stage] = t; return 0; }
+static int32_t dev_set_texture(void *self, uint32_t stage, void *texture) { (void)self; seen.bound[stage] = (Fake *)texture; return 0; }
 static float dev_get_npatch(void *self) { (void)self; return 4.5f; }
 static int32_t dev_draw_indexed(void *self, uint32_t type, int32_t base, uint32_t min, uint32_t count, uint32_t start, uint32_t prims) {
     (void)self; ++seen.draws; seen.base_vertex = base;
