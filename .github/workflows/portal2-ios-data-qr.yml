@@ -78,9 +78,6 @@ jobs:
           test -d "$GAME/portal2"
           test -d "$GAME/platform"
           test -d "$GAME/bin"
-          test -d "$GAME/update"
-          test -d "$GAME/portal2_dlc1"
-          test -d "$GAME/portal2_dlc2"
           test -s "$GAME/portal2_dlc2/scripts/editoritems.txt"
           test -f "$LINUX/portal2_linux"
           test -f "$LINUX/bin/linux32/engine.so"
@@ -102,7 +99,11 @@ jobs:
           mv "$LINUX" "$OUT/linux"
           mkdir -p "$OUT/game"
           for d in bin platform update portal2 portal2_dlc1 portal2_dlc2; do
-            mv "$GAME/$d" "$OUT/game/$d"
+            if [ -d "$GAME/$d" ]; then
+              mv "$GAME/$d" "$OUT/game/$d"
+            else
+              echo "Optional folder absent from this depot: $d"
+            fi
           done
 
           echo "Prepared folder sizes:"
@@ -149,8 +150,11 @@ jobs:
               with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
                   for path in paths:
                       z.write(path, path.relative_to(root).as_posix())
-              digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-              sums.append(f"{digest}  {archive.name}")
+              h = hashlib.sha256()
+              with archive.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                      h.update(chunk)
+              sums.append(f"{h.hexdigest()}  {archive.name}")
               print(f"Created {archive.name}: {archive.stat().st_size} bytes, {len(paths)} files")
               # Free runner disk space as each self-contained ZIP is completed.
               for path in paths:
