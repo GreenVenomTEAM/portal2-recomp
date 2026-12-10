@@ -38,7 +38,7 @@ class LocalConfigTests(unittest.TestCase):
     def test_host_prefix_env_then_config_then_homebrew(self):
         with mock.patch.dict('os.environ', {}, clear=False):
             os.environ.pop('P2_HOST_PREFIX', None)
-            self.assertEqual(localconfig.host_prefix({}), Path('/opt/homebrew'))
+            self.assertEqual(localconfig.host_prefix({}), localconfig.HOMEBREW)
             self.assertEqual(localconfig.host_prefix({'host_prefix': '/b'}), Path('/b'))
             os.environ['P2_HOST_PREFIX'] = '/e'
             self.assertEqual(localconfig.host_prefix({'host_prefix': '/b'}), Path('/e'))
