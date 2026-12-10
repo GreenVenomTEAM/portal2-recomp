@@ -303,13 +303,16 @@ static int dir_entries_uncached(const char *path, RtDirEntry **entries, size_t *
     if (inside) {
         // Même règle que rt_read_path : le répertoire doit être visible.
         const char *visible = rt_read_path(path); struct stat info;
-        if (!visible) return -1;
-        if (stat(visible, &info)) return -1;
-        if (!S_ISDIR(info.st_mode)) { errno = ENOTDIR; return -1; }
+        if (!visible) { fprintf(stderr, "[dir-debug] visible=NULL path=%s errno=%d\\n", path, errno); return -1; }
+        if (stat(visible, &info)) { fprintf(stderr, "[dir-debug] stat-fail visible=%s errno=%d\\n", visible, errno); return -1; }
+        if (!S_ISDIR(info.st_mode)) { fprintf(stderr, "[dir-debug] not-dir visible=%s mode=%o\\n", visible, (unsigned)info.st_mode); errno = ENOTDIR; return -1; }
         if (rt_path_overlay(relative, sources[0])) return -1;
         source_count = 1;
         char lower[2][PATH_MAX]; int lower_count = rt_path_lower(relative, lower);
         for (int i = 0; i < lower_count; ++i) strcpy(sources[source_count++], lower[i]);
+        fprintf(stderr, "[dir-debug] path=%s relative=%s visible=%s sources=%d", path, relative, visible, source_count);
+        for (int i = 0; i < source_count; ++i) fprintf(stderr, " [%d]=%s", i, sources[i]);
+        fprintf(stderr, "\\n");
     } else {
         if (strlen(path) >= PATH_MAX) { errno = ENAMETOOLONG; return -1; }
         strcpy(sources[0], path); source_count = 1;
@@ -323,8 +326,10 @@ static int dir_entries_uncached(const char *path, RtDirEntry **entries, size_t *
             continue;
         }
         ++opened;
+        size_t raw_count = 0, accepted_count = 0;
         struct dirent *entry;
         for (errno = 0; (entry = readdir(dir)); errno = 0) {
+            ++raw_count;
             if (listing_has(&l, entry->d_name)) continue;
             // Les sources originales (i > 0) respectent les suppressions ;
             // la copie utilisateur cache seulement le répertoire des marques.
@@ -336,7 +341,9 @@ static int dir_entries_uncached(const char *path, RtDirEntry **entries, size_t *
                 if (length < 0 || length >= (int)sizeof(child) || rt_path_windows_binary(child)) continue;
             }
             if (listing_add(&l, entry)) { closedir(dir); errno = ENOMEM; goto fail; }
+            ++accepted_count;
         }
+        if (inside) fprintf(stderr, "[dir-debug] source=%s raw=%zu accepted=%zu total=%zu\\n", sources[i], raw_count, accepted_count, l.count);
         int error = errno;
         closedir(dir);
         if (error) { errno = error; goto fail; }
