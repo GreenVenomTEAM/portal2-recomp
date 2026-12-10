@@ -76,6 +76,13 @@ class Table(unittest.TestCase):
         create = next(m for m in table['IDirect3D9'].methods if m.name == 'CreateDevice')
         self.assertIn('D3d9HostParams *', gen_d3d9.thunk(list(table.values()), create))
 
+    def test_input_buffers_are_const_host_pointers(self):
+        self.assertEqual(gen_d3d9.ctype(gen_d3d9.Param('in:16', 'p')), 'const void *')
+        self.assertEqual(gen_d3d9.ctype(gen_d3d9.Param('out:16', 'p')), 'void *')
+        table = interfaces()
+        clear = next(m for m in table['IDirect3DDevice9'].methods if m.name == 'Clear')
+        self.assertIn('const void *', gen_d3d9.thunk(list(table.values()), clear))
+
     def test_unknown_parameter_kind_is_refused(self):
         with self.assertRaises(SystemExit):
             gen_d3d9.parse('interface IUnknown abstract {00000000-0000-0000-C000-000000000046}\n'
