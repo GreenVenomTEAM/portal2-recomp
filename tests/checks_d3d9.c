@@ -86,7 +86,7 @@ static int32_t f_query(Fake *self, const uint8_t *iid, void **out) {
 }
 
 // IDirect3D9
-static int32_t d3d_identifier(Fake *self, uint32_t adapter, uint32_t flags, D3d9HostAdapterId *id) {
+static int32_t d3d_identifier(void *self, uint32_t adapter, uint32_t flags, D3d9HostAdapterId *id) {
     (void)self; (void)flags;
     assert(adapter == 0);
     snprintf(id->Description, sizeof(id->Description), "Fake Metal GPU");
