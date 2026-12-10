@@ -20,8 +20,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install host libraries
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install sdl2 freetype fontconfig
+      # Homebrew has no Intel/macOS 15 bottles for some of these libraries;
+      # building them from source pulls in CMake and other build tools.
+      # Conda-forge supplies prebuilt osx-64 packages, so this stays binary-only.
+      - name: Install prebuilt host libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/micromamba"
+          curl -Ls https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xvj -C "$RUNNER_TEMP/micromamba" bin/micromamba
+          "$RUNNER_TEMP/micromamba/bin/micromamba" create --yes --prefix "$RUNNER_TEMP/portal2-host" --channel conda-forge --strict-channel-priority sdl2 freetype fontconfig
+          echo "P2_HOST_PREFIX=$RUNNER_TEMP/portal2-host" >> "$GITHUB_ENV"
       - name: make check (Python tests, runtime checks against the generated fixtures)
         run: make -j4 PYTHON=python check
       - name: Runtime checks under UBSan
