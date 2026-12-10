@@ -21,9 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      # Homebrew has no Intel/macOS 15 bottles for some of these libraries;
-      # building them from source pulls in CMake and other build tools.
-      # Conda-forge supplies prebuilt osx-64 packages, so this stays binary-only.
+      # Conda-forge supplies prebuilt osx-64 packages, avoiding source builds of host libraries.
       - name: Install prebuilt host libraries
         shell: bash
         run: |
@@ -38,7 +36,7 @@ jobs:
         run: make -j4 PYTHON=python build/abi-smoke-ubsan && ./build/abi-smoke-ubsan
   # The tools support Python 3.9 (setup.sh's minimum): Python tests only, no host libraries.
   python-3-9:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
