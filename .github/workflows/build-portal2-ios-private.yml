@@ -136,12 +136,14 @@ jobs:
 
           META="$GITHUB_WORKSPACE/build/portal2-ios-cache.meta"
           if [ -f "$META" ] && [ "$(cat "$META")" = "$EXPECTED" ]; then
-            echo "Private cache matches this Xcode and iOS SDK; object files and dependencies restored."
-            du -sh build/game/gen build/ios/device/obj work/ios-deps/device 2>/dev/null || true
+            echo "Private cache metadata matches this Xcode, iOS SDK and dependency build."
           else
-            echo "Cache was built with a different Xcode/iOS SDK; discarding incompatible objects and dependencies."
-            rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps
+            echo "Cache metadata differs; preserving content-addressed generated code, disassembly and dependency outputs."
+            echo "iOS object files are keyed by Clang identity, SDK version/path, compile flags and source/include digests."
+            echo "Prepared ELF images are checked separately against the exact Linux depot and preparation tools."
           fi
+          echo "Restored cache sizes:"
+          du -sh build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps/device 2>/dev/null || true
 
       - name: Prepare Portal 2 Linux modules
         shell: bash
