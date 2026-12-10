@@ -42,11 +42,11 @@ static void unexpected(void) {
 }
 static void fill(void **table, unsigned count) { for (unsigned i = 0; i < count; ++i) table[i] = (void *)unexpected; }
 
-static uint32_t f_addref(Fake *self) { return (uint32_t)++self->refs; }
-static uint32_t f_release(Fake *self) { assert(self->refs > 0); return (uint32_t)--self->refs; }
-static uint32_t f_get_type(Fake *self) { return self->type; }
-static uint32_t s_addref(Fake *self) { return f_addref(self->child); }   // surface : compte du conteneur
-static uint32_t s_release(Fake *self) { return f_release(self->child); }
+static uint32_t f_addref(void *self) { return (uint32_t)++((Fake *)self)->refs; }
+static uint32_t f_release(void *self) { assert(((Fake *)self)->refs > 0); return (uint32_t)--((Fake *)self)->refs; }
+static uint32_t f_get_type(void *self) { return ((Fake *)self)->type; }
+static uint32_t s_addref(void *self) { return f_addref(((Fake *)self)->child); }   // surface : compte du conteneur
+static uint32_t s_release(void *self) { return f_release(((Fake *)self)->child); }
 
 static void *texture_vtbl[22], *cube_vtbl[22], *surface_vtbl[17], *buffer_vtbl[14], *shader_vtbl[5], *device_vtbl[119], *d3d_vtbl[17];
 static void *chain_vtbl[10];
@@ -63,7 +63,7 @@ static Fake shader = {shader_vtbl, 0, 0, NULL, NULL}, declaration = {shader_vtbl
 
 
 static const uint8_t iid_unknown[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46};
-static int32_t chain_query(Fake *self, const uint8_t *iid, void **out) {
+static int32_t chain_query(void *self, const uint8_t *iid, void **out) {
     if (memcmp(iid, iid_unknown, 16) && memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DSwapChain9].iid, 16)) {
         *out = NULL; return (int32_t)D3D9_E_NOINTERFACE;
     }
@@ -71,18 +71,18 @@ static int32_t chain_query(Fake *self, const uint8_t *iid, void **out) {
     Fake *typed = memcmp(iid, iid_unknown, 16) ? &chain_typed : self;
     ++typed->refs; *out = typed; return 0;
 }
-static int32_t surface_container(Fake *self, const uint8_t *iid, void **out) {
+static int32_t surface_container(void *self, const uint8_t *iid, void **out) {
     (void)self; assert(!memcmp(iid, iid_unknown, 16));
     ++chain.refs; *out = &chain; return 0;   // conteneur jamais vu par le pont
 }
-static int32_t f_query(Fake *self, const uint8_t *iid, void **out) {
+static int32_t f_query(void *self, const uint8_t *iid, void **out) {
     // Texture : IUnknown, Resource, BaseTexture, Texture.
     const int known = !memcmp(iid, iid_unknown, 16) ||
                       !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DResource9].iid, 16) ||
                       !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DBaseTexture9].iid, 16) ||
                       !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DTexture9].iid, 16);
     if (!known) { *out = NULL; return (int32_t)D3D9_E_NOINTERFACE; }
-    ++self->refs; *out = self; return 0;
+    ++((Fake *)self)->refs; *out = self; return 0;
 }
 
 // IDirect3D9
@@ -95,7 +95,7 @@ static int32_t d3d_identifier(void *self, uint32_t adapter, uint32_t flags, D3d9
     id->DeviceIdentifier[15] = 0x5a; id->WHQLLevel = 0xabcd;
     return 0;
 }
-static int32_t d3d_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags,
+static int32_t d3d_create_device(void *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags,
                                  D3d9HostParams *pp, void **out) {
     (void)self;
     assert(adapter == 0 && type == 1 && focus == &fake_window && flags == 0x40);
@@ -109,13 +109,13 @@ static int32_t d3d_create_device(Fake *self, uint32_t adapter, uint32_t type, vo
 }
 
 // IDirect3DDevice9
-static int32_t dev_get_direct3d(Fake *self, void **out) { (void)self; ++d3d.refs; *out = &d3d; return 0; }
-static int32_t dev_creation(Fake *self, D3d9HostCreation *p) {
+static int32_t dev_get_direct3d(void *self, void **out) { (void)self; ++d3d.refs; *out = &d3d; return 0; }
+static int32_t dev_creation(void *self, D3d9HostCreation *p) {
     (void)self;
     p->AdapterOrdinal = 0; p->DeviceType = 1; p->hFocusWindow = &fake_window; p->BehaviorFlags = 0x40;
     return 0;
 }
-static int32_t dev_present(Fake *self, const void *src, const void *dst, void *window, const void *dirty) {
+static int32_t dev_present(void *self, const void *src, const void *dst, void *window, const void *dirty) {
     (void)self;
     assert(!src && !dst && !window && !dirty);
     fake_host->blocking_begin(fake_host->user);   // attente de drawable : verrou invité relâché
@@ -125,12 +125,12 @@ static int32_t dev_present(Fake *self, const void *src, const void *dst, void *w
     ++seen.blocking;
     return 0;
 }
-static int32_t dev_back_buffer(Fake *self, uint32_t chain, uint32_t index, uint32_t type, void **out) {
+static int32_t dev_back_buffer(void *self, uint32_t chain, uint32_t index, uint32_t type, void **out) {
     (void)self;
     assert(chain == 0 && index == 0 && type == 0);
     ++backbuffer.refs; *out = &backbuffer; return 0;
 }
-static int32_t dev_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
+static int32_t dev_create_texture(void *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
                                   uint32_t pool, void **out, void *shared) {
     (void)self; (void)usage;
     assert(w == 256 && h == 128 && levels == 1 && format == 21 && pool == 1 && !shared);
@@ -140,63 +140,63 @@ static int32_t dev_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t l
     *out = &texture;
     return 0;
 }
-static int32_t dev_create_vb(Fake *self, uint32_t length, uint32_t usage, uint32_t fvf, uint32_t pool, void **out, void *shared) {
+static int32_t dev_create_vb(void *self, uint32_t length, uint32_t usage, uint32_t fvf, uint32_t pool, void **out, void *shared) {
     (void)self; (void)usage; (void)fvf; (void)pool; (void)shared;
     buffer.refs = 1;
     buffer.bits = fake_host->alloc_app(fake_host->user, length, 16);
     *out = &buffer;
     return 0;
 }
-static int32_t dev_clear(Fake *self, uint32_t count, const void *rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
+static int32_t dev_clear(void *self, uint32_t count, const void *rects, uint32_t flags, uint32_t color, float z, uint32_t stencil) {
     (void)self; assert(count == 0 && !rects && stencil == 0);
     seen.clear_flags = flags; seen.clear_color = color; seen.clear_z = z;
     return 0;
 }
-static int32_t dev_set_render_state(Fake *self, uint32_t state, uint32_t value) {
+static int32_t dev_set_render_state(void *self, uint32_t state, uint32_t value) {
     (void)self; ++seen.render_states; seen.last_state = state; seen.last_value = value; return 0;
 }
-static int32_t dev_get_texture(Fake *self, uint32_t stage, void **out) {
+static int32_t dev_get_texture(void *self, uint32_t stage, void **out) {
     (void)self;
     Fake *t = stage == 1 ? &hidden_cube : seen.bound[stage];
     if (t) ++t->refs;
     *out = t;
     return 0;
 }
-static int32_t dev_set_texture(Fake *self, uint32_t stage, Fake *t) { (void)self; seen.bound[stage] = t; return 0; }
-static float dev_get_npatch(Fake *self) { (void)self; return 4.5f; }
-static int32_t dev_draw_indexed(Fake *self, uint32_t type, int32_t base, uint32_t min, uint32_t count, uint32_t start, uint32_t prims) {
+static int32_t dev_set_texture(void *self, uint32_t stage, Fake *t) { (void)self; seen.bound[stage] = t; return 0; }
+static float dev_get_npatch(void *self) { (void)self; return 4.5f; }
+static int32_t dev_draw_indexed(void *self, uint32_t type, int32_t base, uint32_t min, uint32_t count, uint32_t start, uint32_t prims) {
     (void)self; ++seen.draws; seen.base_vertex = base;
     uint32_t args[5] = {type, min, count, start, prims};
     memcpy(seen.draw_args, args, sizeof(args));
     return 0;
 }
-static int32_t dev_draw_up(Fake *self, uint32_t type, uint32_t prims, const void *data, uint32_t stride) {
+static int32_t dev_draw_up(void *self, uint32_t type, uint32_t prims, const void *data, uint32_t stride) {
     (void)self; assert(type == 4 && prims == 2 && stride == 12);
     seen.vertex_data = data; return 0;
 }
-static int32_t dev_create_decl(Fake *self, const void *elements, void **out) {
+static int32_t dev_create_decl(void *self, const void *elements, void **out) {
     (void)self; seen.decl = elements; declaration.refs = 1; *out = &declaration; return 0;
 }
-static int32_t dev_create_vs(Fake *self, const uint32_t *tokens, void **out) {
+static int32_t dev_create_vs(void *self, const uint32_t *tokens, void **out) {
     (void)self; seen.shader = tokens; shader.refs = 1; *out = &shader; return 0;
 }
 
 // IDirect3DTexture9 / IDirect3DSurface9 / IDirect3DVertexBuffer9
-static int32_t tex_surface_level(Fake *self, uint32_t level, void **out) {
+static int32_t tex_surface_level(void *self, uint32_t level, void **out) {
     assert(level == 0);
-    s_addref(self->child); *out = self->child; return 0;
+    s_addref(((Fake *)self)->child); *out = ((Fake *)self)->child; return 0;
 }
-static int32_t tex_lock(Fake *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+static int32_t tex_lock(void *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     assert(level == 0 && !rect && flags == 0x2000);
-    locked->Pitch = 1024; locked->pBits = self->bits + 64;
+    locked->Pitch = 1024; locked->pBits = ((Fake *)self)->bits + 64;
     return 0;
 }
-static int32_t tex_unlock(Fake *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
-static int32_t vb_lock(Fake *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
+static int32_t tex_unlock(void *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
+static int32_t vb_lock(void *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
     assert(offset == 16 && size == 32 && flags == 0x1000);
-    *out = self->bits + offset; return 0;
+    *out = ((Fake *)self)->bits + offset; return 0;
 }
-static int32_t vb_unlock(Fake *self) { (void)self; return 0; }
+static int32_t vb_unlock(void *self) { (void)self; return 0; }
 
 static void setup_vtables(void) {
     fill(d3d_vtbl, 17); fill(device_vtbl, 119); fill(texture_vtbl, 22); fill(cube_vtbl, 22);
@@ -610,9 +610,9 @@ RT_CHECK(d3d9_host_gets_sdl_display_modes) {
 static int multi_refs;
 static void *multi_a_vtbl[10], *multi_b_vtbl[8];
 static Fake multi_a = {multi_a_vtbl, 0, 0, NULL, NULL}, multi_b = {multi_b_vtbl, 0, 0, NULL, NULL};
-static uint32_t m_addref(Fake *self) { (void)self; return (uint32_t)++multi_refs; }
-static uint32_t m_release(Fake *self) { (void)self; assert(multi_refs > 0); return (uint32_t)--multi_refs; }
-static int32_t m_query(Fake *self, const uint8_t *iid, void **out) {
+static uint32_t m_addref(void *self) { (void)self; return (uint32_t)++multi_refs; }
+static uint32_t m_release(void *self) { (void)self; assert(multi_refs > 0); return (uint32_t)--multi_refs; }
+static int32_t m_query(void *self, const uint8_t *iid, void **out) {
     (void)self;
     Fake *typed = !memcmp(iid, iid_unknown, 16) ? &multi_b
                   : !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DSwapChain9].iid, 16) ? &multi_a
@@ -656,7 +656,7 @@ RT_CHECK(d3d9_iunknown_identity_is_stable_across_interface_pointers) {
 // est le même pointeur : une seule référence rendue au jeu.
 static void *orphan_level_vtbl[17];
 static Fake orphan = {texture_vtbl, 0, 3, NULL, NULL}, orphan_level = {orphan_level_vtbl, 0, 1, NULL, NULL};
-static int32_t orphan_container(Fake *self, const uint8_t *iid, void **out) {
+static int32_t orphan_container(void *self, const uint8_t *iid, void **out) {
     (void)self; assert(!memcmp(iid, iid_unknown, 16));
     ++orphan.refs; *out = &orphan; return 0;
 }
@@ -690,9 +690,9 @@ static void *user_memory_device_vtbl[119];
 static Fake user_memory_device = {user_memory_device_vtbl, 0, 0, NULL, NULL};
 static int user_memory_device_is_ex;
 static struct { unsigned creates; void *shared, *pixels; } user_memory_seen;
-static int32_t user_memory_query(Fake *self, const uint8_t *iid, void **out) {
+static int32_t user_memory_query(void *self, const uint8_t *iid, void **out) {
     if (user_memory_device_is_ex && !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DDevice9Ex].iid, 16)) {
-        ++self->refs; *out = self; return 0;
+        ++((Fake *)self)->refs; *out = self; return 0;
     }
     *out = NULL; return (int32_t)D3D9_E_NOINTERFACE;
 }
@@ -703,12 +703,12 @@ static int32_t user_memory_record(void **out, void *shared) {
     *out = NULL;
     return (int32_t)0x8876086cu;   // D3DERR_INVALIDCALL : pas d'objet à envelopper
 }
-static int32_t user_memory_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage,
+static int32_t user_memory_create_texture(void *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage,
                                           uint32_t format, uint32_t pool, void **out, void *shared) {
     (void)self; (void)w; (void)h; (void)levels; (void)usage; (void)format; (void)pool;
     return user_memory_record(out, shared);
 }
-static int32_t user_memory_create_plain(Fake *self, uint32_t w, uint32_t h, uint32_t format, uint32_t pool, void **out,
+static int32_t user_memory_create_plain(void *self, uint32_t w, uint32_t h, uint32_t format, uint32_t pool, void **out,
                                         void *shared) {
     (void)self; (void)w; (void)h; (void)format; (void)pool;
     return user_memory_record(out, shared);
@@ -758,14 +758,14 @@ RT_CHECK(d3d9_system_memory_user_pointer_reaches_host) {
 // pas avant ce Present, et jamais pour une requête d'un autre type.
 static void *event_query_vtbl[8], *event_device_vtbl[119];
 static struct { unsigned issues, get_data; } event_seen;
-static int32_t event_issue(Fake *self, uint32_t flags) { (void)self; (void)flags; ++event_seen.issues; return 0; }
-static int32_t event_get_data(Fake *self, void *data, uint32_t size, uint32_t flags) {
+static int32_t event_issue(void *self, uint32_t flags) { (void)self; (void)flags; ++event_seen.issues; return 0; }
+static int32_t event_get_data(void *self, void *data, uint32_t size, uint32_t flags) {
     (void)self; (void)flags; ++event_seen.get_data;
     if (data && size >= 4) memset(data, 0, 4);
     return 1;   // S_FALSE : jamais atteint côté bibliothèque
 }
 static uint32_t event_issue_during_present;   // mandataire à émettre pendant le Present (verrou relâché)
-static int32_t event_present(Fake *self, const void *a, const void *b, void *w, const void *r) {
+static int32_t event_present(void *self, const void *a, const void *b, void *w, const void *r) {
     (void)self; (void)a; (void)b; (void)w; (void)r;
     if (event_issue_during_present) {
         uint32_t end = 1;
@@ -827,14 +827,14 @@ static void *gamma_vtbl[119], *gamma_chain_vtbl[10];
 static struct { unsigned library_calls, window_calls; void *window; uint16_t last[768]; } gamma_seen;
 static uint32_t gamma_windowed = 1;
 static void *gamma_window_ptr = &fake_window;
-static void gamma_set(Fake *self, uint32_t chain, uint32_t flags, const uint16_t *ramp) {
+static void gamma_set(void *self, uint32_t chain, uint32_t flags, const uint16_t *ramp) {
     (void)self; (void)chain; (void)flags; assert(ramp); ++gamma_seen.library_calls;
 }
 static Fake gamma_chain;
-static int32_t gamma_get_chain(Fake *self, uint32_t index, Fake **out) {
+static int32_t gamma_get_chain(void *self, uint32_t index, Fake **out) {
     (void)self; assert(index == 0); ++gamma_chain.refs; *out = &gamma_chain; return 0;
 }
-static int32_t gamma_params(Fake *self, D3d9HostParams *p) {
+static int32_t gamma_params(void *self, D3d9HostParams *p) {
     (void)self; memset(p, 0, sizeof(*p)); p->hDeviceWindow = gamma_window_ptr; p->Windowed = gamma_windowed; return 0;
 }
 static int gamma_window(void *window, const uint16_t *ramp) {
@@ -1203,7 +1203,7 @@ static void *ex_vtbl[22];
 static Fake d3d_ex = {ex_vtbl, 1, 0, NULL, NULL};
 static unsigned ex_sdk;
 static int32_t fake_create_ex(unsigned sdk, void **out) { ex_sdk = sdk; d3d_ex.refs = 1; *out = &d3d_ex; return 0; }
-static int32_t ex_luid(Fake *self, uint32_t adapter, uint32_t *luid) {
+static int32_t ex_luid(void *self, uint32_t adapter, uint32_t *luid) {
     assert(self == &d3d_ex && adapter == 0);
     luid[0] = 0x1234; luid[1] = 0x5678; return 0;
 }
@@ -1314,8 +1314,8 @@ static atomic_int up_main_ran;
 static pthread_t up_main;
 static int up_main_started;
 static void up_note(void) { ++up_calls; if (held_depth()) ++up_locked_calls; }
-static uint32_t up_addref(Fake *self) { up_note(); return (uint32_t)++self->refs; }
-static uint32_t up_release(Fake *self) { up_note(); assert(self->refs > 0); return (uint32_t)--self->refs; }
+static uint32_t up_addref(void *self) { up_note(); return (uint32_t)++((Fake *)self)->refs; }
+static uint32_t up_release(void *self) { up_note(); assert(((Fake *)self)->refs > 0); return (uint32_t)--((Fake *)self)->refs; }
 static void *up_main_thread(void *arg) {
     (void)arg;
     rt_guest_enter();   // le thread principal du jeu est un thread invité
@@ -1323,7 +1323,7 @@ static void *up_main_thread(void *arg) {
     rt_guest_leave();
     return NULL;
 }
-static int32_t up_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+static int32_t up_create_device(void *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
                                 void **out) {
     (void)self; (void)adapter; (void)type; (void)flags;
     up_note();
@@ -1339,19 +1339,19 @@ static int32_t up_create_device(Fake *self, uint32_t adapter, uint32_t type, voi
     *out = &up_device;
     return 0;
 }
-static int32_t up_creation(Fake *self, D3d9HostCreation *p) {
+static int32_t up_creation(void *self, D3d9HostCreation *p) {
     (void)self; up_note();
     p->AdapterOrdinal = 0; p->DeviceType = 1; p->hFocusWindow = &up_view; p->BehaviorFlags = 0x40;
     return 0;
 }
-static int32_t up_set_render_state(Fake *self, uint32_t state, uint32_t value) { (void)self; (void)state; (void)value; up_note(); return 0; }
-static int32_t up_present(Fake *self, const void *src, const void *dst, void *window, const void *dirty) {
+static int32_t up_set_render_state(void *self, uint32_t state, uint32_t value) { (void)self; (void)state; (void)value; up_note(); return 0; }
+static int32_t up_present(void *self, const void *src, const void *dst, void *window, const void *dirty) {
     (void)self; (void)src; (void)dst; (void)dirty;
     up_note();
     assert(!window);
     return 0;
 }
-static int32_t up_get_swap_chain(Fake *self, uint32_t index, void **out) { (void)self; (void)index; up_note(); *out = NULL; return -1; }
+static int32_t up_get_swap_chain(void *self, uint32_t index, void **out) { (void)self; (void)index; up_note(); *out = NULL; return -1; }
 static void *up_create(unsigned sdk) {
     assert(sdk == 32);
     up_note();
@@ -1438,21 +1438,21 @@ static void *fx_vtbl[134], *fx_chain_vtbl[12];
 static Fake fx_device = {fx_vtbl, 0, 0, NULL, NULL}, fx_implicit = {fx_chain_vtbl, 0, 0, NULL, NULL},
             fx_extra = {fx_chain_vtbl, 0, 0, NULL, NULL};
 static const void *fx_mode;
-static int32_t fx_reset_ex(Fake *self, D3d9HostParams *pp, const void *mode) {
+static int32_t fx_reset_ex(void *self, D3d9HostParams *pp, const void *mode) {
     (void)self; up_note();
     assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);
     fx_mode = mode;
     return 0;
 }
-static int32_t fx_create_chain(Fake *self, D3d9HostParams *pp, void **out) {
+static int32_t fx_create_chain(void *self, D3d9HostParams *pp, void **out) {
     (void)self; up_note(); assert(pp->Windowed == 1);
     fx_extra.refs = 1; *out = &fx_extra; return 0;
 }
-static int32_t fx_get_chain(Fake *self, uint32_t index, void **out) {
+static int32_t fx_get_chain(void *self, uint32_t index, void **out) {
     (void)self; up_note(); assert(index == 0); ++fx_implicit.refs; *out = &fx_implicit; return 0;
 }
-static int32_t fx_chain_device(Fake *self, void **out) { (void)self; up_note(); ++fx_device.refs; *out = &fx_device; return 0; }
-static int32_t fx_chain_params(Fake *self, D3d9HostParams *pp) {
+static int32_t fx_chain_device(void *self, void **out) { (void)self; up_note(); ++fx_device.refs; *out = &fx_device; return 0; }
+static int32_t fx_chain_params(void *self, D3d9HostParams *pp) {
     (void)self; up_note(); memset(pp, 0, sizeof(*pp)); pp->BackBufferWidth = 640; pp->Windowed = 1; pp->hDeviceWindow = &up_view;
     return 0;
 }
@@ -1510,18 +1510,18 @@ RT_CHECK(d3d9_upstream_fullscreen_state_per_object) {
 // dans l'espace invité (mêmes pages physiques).
 typedef struct { void **vtbl; uint8_t *bits; uint32_t size, locks, unlocks; } HostBuffer;
 static int32_t hb_lock(HostBuffer *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
-    (void)size; (void)flags; ++self->locks; *out = self->bits + offset; return 0;
+    (void)size; (void)flags; ++((Fake *)self)->locks; *out = ((Fake *)self)->bits + offset; return 0;
 }
-static int32_t hb_unlock(HostBuffer *self) { ++self->unlocks; return 0; }
-static int32_t hb_desc(HostBuffer *self, uint32_t *desc) { memset(desc, 0, 24); desc[4] = self->size; return 0; }
+static int32_t hb_unlock(HostBuffer *self) { ++((Fake *)self)->unlocks; return 0; }
+static int32_t hb_desc(HostBuffer *self, uint32_t *desc) { memset(desc, 0, 24); desc[4] = ((Fake *)self)->size; return 0; }
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostTexture;
 static int32_t ht_level_desc(HostTexture *self, uint32_t level, uint32_t *desc) {
-    assert(level == 1); memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+    assert(level == 1); memset(desc, 0, 32); desc[0] = ((Fake *)self)->format; desc[6] = ((Fake *)self)->width; desc[7] = ((Fake *)self)->height; return 0;
 }
 static int32_t ht_lock(HostTexture *self, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
     (void)flags; assert(level == 1);
-    size_t offset = rect ? (size_t)rect[1] / 4 * self->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
-    locked->Pitch = (int32_t)self->pitch; locked->pBits = self->bits + offset; return 0;
+    size_t offset = rect ? (size_t)rect[1] / 4 * ((Fake *)self)->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
+    locked->Pitch = (int32_t)((Fake *)self)->pitch; locked->pBits = ((Fake *)self)->bits + offset; return 0;
 }
 static int32_t ht_unlock(HostTexture *self, uint32_t level) { (void)self; assert(level == 1); return 0; }
 
@@ -1604,12 +1604,12 @@ RT_CHECK(d3d9_lock_aliases_host_memory) {
 // le dernier octet hors de la vue invitée.
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostSurface;
 static int32_t hs_desc(HostSurface *self, uint32_t *desc) {
-    memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+    memset(desc, 0, 32); desc[0] = ((Fake *)self)->format; desc[6] = ((Fake *)self)->width; desc[7] = ((Fake *)self)->height; return 0;
 }
 static int32_t hs_lock(HostSurface *self, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
     (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
-    locked->Pitch = (int32_t)self->pitch;
-    locked->pBits = self->bits + (rect ? (size_t)rect[1] * self->pitch + (size_t)rect[0] : 0);
+    locked->Pitch = (int32_t)((Fake *)self)->pitch;
+    locked->pBits = ((Fake *)self)->bits + (rect ? (size_t)rect[1] * ((Fake *)self)->pitch + (size_t)rect[0] : 0);
     return 0;
 }
 static int32_t hs_unlock(HostSurface *self) { (void)self; return 0; }
@@ -1674,12 +1674,12 @@ RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
 // an_ati2_scratch_volume_locks_a_byte_per_texel : 24x8x8 → ligne 24, tranche 192).
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, slice, width, height, depth, format; } HostVolume;
 static int32_t hv_desc(HostVolume *self, uint32_t *desc) {
-    memset(desc, 0, 28); desc[0] = self->format; desc[4] = self->width; desc[5] = self->height; desc[6] = self->depth; return 0;
+    memset(desc, 0, 28); desc[0] = ((Fake *)self)->format; desc[4] = ((Fake *)self)->width; desc[5] = ((Fake *)self)->height; desc[6] = ((Fake *)self)->depth; return 0;
 }
 static int32_t hv_lock(HostVolume *self, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
     (void)flags;
-    locked->Pitch = (int32_t)self->pitch; locked->SlicePitch = (int32_t)self->slice;
-    locked->pBits = self->bits + (box ? (size_t)box[4] * self->slice + (size_t)box[1] * self->pitch + box[0] : 0);
+    locked->Pitch = (int32_t)((Fake *)self)->pitch; locked->SlicePitch = (int32_t)((Fake *)self)->slice;
+    locked->pBits = ((Fake *)self)->bits + (box ? (size_t)box[4] * ((Fake *)self)->slice + (size_t)box[1] * ((Fake *)self)->pitch + box[0] : 0);
     return 0;
 }
 static int32_t hv_unlock(HostVolume *self) { (void)self; return 0; }
@@ -1722,8 +1722,8 @@ RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
 // relâché) : l'alias neuf reste valable jusqu'à son propre Unlock.
 static atomic_int relock_in_unlock, relock_done;
 static int32_t relock_unlock(HostBuffer *self) {
-    ++self->unlocks;
-    if (self->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
+    ++((Fake *)self)->unlocks;
+    if (((Fake *)self)->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
         atomic_store(&relock_in_unlock, 1);
         while (!atomic_load(&relock_done)) usleep(100);
     }
@@ -1785,14 +1785,14 @@ RT_CHECK(d3d9_lock_alias_survives_an_unlock_racing_a_relock) {
 static void *grp_tex_vtbl[22], *grp_surf_vtbl[17];
 static Fake grp_tex, grp_surf;
 static uint8_t *grp_bits;
-static int32_t grp_level(Fake *self, uint32_t level, void **out) { (void)self; assert(level == 0); ++grp_tex.refs; *out = &grp_surf; return 0; }
-static uint32_t grp_surf_addref(Fake *self) { (void)self; return (uint32_t)++grp_tex.refs; }
-static uint32_t grp_surf_release(Fake *self) { (void)self; return (uint32_t)--grp_tex.refs; }
-static int32_t grp_surf_desc(Fake *self, uint32_t *desc) { (void)self; memset(desc, 0, 32); desc[0] = 21; desc[6] = 64; desc[7] = 64; return 0; }
-static int32_t grp_surf_lock(Fake *self, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+static int32_t grp_level(void *self, uint32_t level, void **out) { (void)self; assert(level == 0); ++grp_tex.refs; *out = &grp_surf; return 0; }
+static uint32_t grp_surf_addref(void *self) { (void)self; return (uint32_t)++grp_tex.refs; }
+static uint32_t grp_surf_release(void *self) { (void)self; return (uint32_t)--grp_tex.refs; }
+static int32_t grp_surf_desc(void *self, uint32_t *desc) { (void)self; memset(desc, 0, 32); desc[0] = 21; desc[6] = 64; desc[7] = 64; return 0; }
+static int32_t grp_surf_lock(void *self, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     (void)self; (void)rect; (void)flags; locked->Pitch = 256; locked->pBits = grp_bits; return 0;
 }
-static int32_t up_create_texture(Fake *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
+static int32_t up_create_texture(void *self, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t format,
                                  uint32_t pool, void **out, void *shared) {
     (void)self; (void)w; (void)h; (void)levels; (void)usage; (void)format; (void)pool; (void)shared;
     up_note(); grp_tex.refs = 1; *out = &grp_tex; return 0;
@@ -1834,12 +1834,12 @@ RT_CHECK(d3d9_lock_alias_released_with_its_group) {
 
 // LockRect par la texture, UnlockRect par la surface du niveau (et l'inverse) :
 // même sous-ressource, l'alias est rendu.
-static int32_t grp_tex_level_desc(Fake *self, uint32_t level, uint32_t *desc) { return grp_surf_desc(self, desc + 0 * level); }
-static int32_t grp_tex_lock(Fake *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+static int32_t grp_tex_level_desc(void *self, uint32_t level, uint32_t *desc) { return grp_surf_desc(self, desc + 0 * level); }
+static int32_t grp_tex_lock(void *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     assert(level == 0); return grp_surf_lock(self, locked, rect, flags);
 }
-static int32_t grp_unlock_level(Fake *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
-static int32_t grp_unlock(Fake *self) { (void)self; return 0; }
+static int32_t grp_unlock_level(void *self, uint32_t level) { (void)self; assert(level == 0); return 0; }
+static int32_t grp_unlock(void *self) { (void)self; return 0; }
 RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
     up_setup();
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -1884,16 +1884,16 @@ RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
 enum { CUBE_LEVELS = 6, CUBE_SUBS = 6 * CUBE_LEVELS };
 static void *cube_many_vtbl[22], *cube_many_surf_vtbl[17];
 static Fake cube_many = {cube_many_vtbl, 0, 5, NULL, NULL}, cube_many_surf[CUBE_SUBS];
-static int32_t cm_level_desc(Fake *self, uint32_t level, uint32_t *desc) { (void)level; return grp_surf_desc(self, desc); }
-static int32_t cm_surface(Fake *self, uint32_t face, uint32_t level, void **out) {
-    assert(face < 6 && level < CUBE_LEVELS); ++self->refs; *out = &cube_many_surf[face * CUBE_LEVELS + level]; return 0;
+static int32_t cm_level_desc(void *self, uint32_t level, uint32_t *desc) { (void)level; return grp_surf_desc(self, desc); }
+static int32_t cm_surface(void *self, uint32_t face, uint32_t level, void **out) {
+    assert(face < 6 && level < CUBE_LEVELS); ++((Fake *)self)->refs; *out = &cube_many_surf[face * CUBE_LEVELS + level]; return 0;
 }
-static int32_t cm_lock(Fake *self, uint32_t face, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+static int32_t cm_lock(void *self, uint32_t face, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     (void)face; (void)level; return grp_surf_lock(self, locked, rect, flags);
 }
-static int32_t cm_unlock(Fake *self, uint32_t face, uint32_t level) { (void)self; (void)face; (void)level; return 0; }
-static uint32_t cm_surf_addref(Fake *self) { (void)self; return (uint32_t)++cube_many.refs; }
-static uint32_t cm_surf_release(Fake *self) { (void)self; return (uint32_t)--cube_many.refs; }
+static int32_t cm_unlock(void *self, uint32_t face, uint32_t level) { (void)self; (void)face; (void)level; return 0; }
+static uint32_t cm_surf_addref(void *self) { (void)self; return (uint32_t)++cube_many.refs; }
+static uint32_t cm_surf_release(void *self) { (void)self; return (uint32_t)--cube_many.refs; }
 RT_CHECK(d3d9_lock_alias_released_through_the_other_interface_many) {
     up_setup();
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -1934,11 +1934,11 @@ RT_CHECK(d3d9_lock_alias_released_through_the_other_interface_many) {
 static void *race_vtbl[5];
 static Fake race_object = {race_vtbl, 0, 0, NULL, NULL};
 static atomic_int race_in_release, race_go;
-static uint32_t race_release(Fake *self) {
+static uint32_t race_release(void *self) {
     atomic_store(&race_in_release, 1);
     while (!atomic_load(&race_go)) usleep(100);
     usleep(20000);   // le thread du jeu atteint d3d9_proxy pendant ce temps
-    return (uint32_t)--self->refs;
+    return (uint32_t)--((Fake *)self)->refs;
 }
 static uint32_t race_proxy;
 static void *race_releaser(void *arg) {
@@ -1978,8 +1978,8 @@ RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_its_proxy) {
 // ses surfaces de niveau, dont l'adresse peut revenir à un autre objet.
 static void *rc_tex_vtbl[22], *rc_level_vtbl[17];
 static Fake rc_tex = {rc_tex_vtbl, 0, 3, NULL, NULL}, rc_level = {rc_level_vtbl, 0, 1, NULL, NULL};
-static int32_t rc_get_level(Fake *self, uint32_t level, void **out) { (void)level; ++self->refs; *out = &rc_level; return 0; }
-static uint32_t rc_level_release(Fake *self) { (void)self; return (uint32_t)--rc_tex.refs; }
+static int32_t rc_get_level(void *self, uint32_t level, void **out) { (void)level; ++((Fake *)self)->refs; *out = &rc_level; return 0; }
+static uint32_t rc_level_release(void *self) { (void)self; return (uint32_t)--rc_tex.refs; }
 static uint32_t rc_tex_proxy;
 static void *rc_releaser(void *arg) {
     (void)arg;
@@ -2025,7 +2025,7 @@ RT_CHECK(d3d9_upstream_final_release_does_not_hand_out_a_child_proxy) {
 
 // Appareil plein écran créé à l'adresse d'un ancien dont le dernier Release
 // est en cours : l'état publié pour le neuf survit au retrait de l'ancien.
-static int32_t fx_create_device(Fake *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
+static int32_t fx_create_device(void *self, uint32_t adapter, uint32_t type, void *focus, uint32_t flags, D3d9HostParams *pp,
                                 void **out) {
     (void)self; (void)adapter; (void)type; (void)focus; (void)flags;
     up_note(); assert(pp->Windowed == 1);
