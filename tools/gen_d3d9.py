@@ -526,7 +526,7 @@ def thunk(interfaces, method):
                 raise SystemExit(f'{method.full} : fsmode sans params avant lui')
             lines.append(f'    void *a_{n} = d3d9_fullscreen_mode_in(c, g_{n});')
         elif p.kind == 'adapterid':
-            lines.append(f'    D3d9HostAdapterId h_{n}; void *a_{n} = d3d9_adapter_id_in(c, g_{n}, &h_{n});')
+            lines.append(f'    D3d9HostAdapterId h_{n}; D3d9HostAdapterId *a_{n} = d3d9_adapter_id_in(c, g_{n}, &h_{n});')
             after.append(f'    if (hr >= 0) d3d9_adapter_id_out(c, g_{n}, &h_{n});')
         elif p.kind == 'creation':
             lines.append(f'    D3d9HostCreation h_{n}; void *a_{n} = d3d9_creation_in(c, g_{n}, &h_{n});')
