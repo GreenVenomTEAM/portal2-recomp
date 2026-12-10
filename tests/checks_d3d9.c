@@ -1203,7 +1203,8 @@ static void *ex_vtbl[22];
 static Fake d3d_ex = {ex_vtbl, 1, 0, NULL, NULL};
 static unsigned ex_sdk;
 static int32_t fake_create_ex(unsigned sdk, void **out) { ex_sdk = sdk; d3d_ex.refs = 1; *out = &d3d_ex; return 0; }
-static int32_t ex_luid(void *self, uint32_t adapter, uint32_t *luid) {
+static int32_t ex_luid(void *self, uint32_t adapter, void *out) {
+    uint32_t *luid = out;
     assert(self == &d3d_ex && adapter == 0);
     luid[0] = 0x1234; luid[1] = 0x5678; return 0;
 }
