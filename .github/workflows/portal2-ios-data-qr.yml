@@ -1,0 +1,191 @@
+name: Prepare Portal 2 iOS data (Steam QR → ready-to-copy archives)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-ios-data-pack
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Free disk space and prepare tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell || true
+          sudo apt-get clean
+          sudo apt-get update
+          sudo apt-get install -y binutils zip
+          mkdir -p "$RUNNER_TEMP/depotdownloader" "$RUNNER_TEMP/steam-home" \
+            "$RUNNER_TEMP/portal2-linux-661" "$RUNNER_TEMP/portal2-game-621" \
+            "$RUNNER_TEMP/portal2-ios-data"
+          df -h
+
+      - name: Download DepotDownloader
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/depotdownloader"
+          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/SteamRE/DepotDownloader/releases/tags/DepotDownloader_3.4.0)"
+          ASSET_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name == "DepotDownloader-linux-x64.zip") | .browser_download_url' | head -n 1)"
+          test -n "$ASSET_URL"
+          curl -fL --retry 3 --retry-delay 2 "$ASSET_URL" -o DepotDownloader.zip
+          unzip -q DepotDownloader.zip
+          chmod +x ./DepotDownloader
+          ./DepotDownloader -V
+
+      - name: Sign in with Steam QR and download game data depot 621
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Scan the QR only in the official Steam Mobile app."
+          echo "Verify the device name DepotDownloader before approving."
+          echo "Do not share the QR code or workflow screenshots."
+          cd "$RUNNER_TEMP/depotdownloader"
+          HOME="$RUNNER_TEMP/steam-home" ./DepotDownloader \
+            -qr -app 620 -depot 621 \
+            -dir "$RUNNER_TEMP/portal2-game-621"
+
+      - name: Sign in with Steam QR and download Linux depot 661
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "A second QR confirmation is required for the Linux depot."
+          echo "Scan only in Steam Mobile and verify DepotDownloader."
+          cd "$RUNNER_TEMP/depotdownloader"
+          HOME="$RUNNER_TEMP/steam-home" ./DepotDownloader \
+            -qr -app 620 -depot 661 -os linux \
+            -dir "$RUNNER_TEMP/portal2-linux-661"
+
+      - name: Verify both depots and prepare the runtime data
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME="$RUNNER_TEMP/portal2-game-621"
+          LINUX="$RUNNER_TEMP/portal2-linux-661"
+          OUT="$RUNNER_TEMP/portal2-ios-data"
+
+          test -d "$GAME/portal2"
+          test -d "$GAME/platform"
+          test -d "$GAME/bin"
+          test -d "$GAME/update"
+          test -d "$GAME/portal2_dlc1"
+          test -d "$GAME/portal2_dlc2"
+          test -s "$GAME/portal2_dlc2/scripts/editoritems.txt"
+          test -f "$LINUX/portal2_linux"
+          test -f "$LINUX/bin/linux32/engine.so"
+          test -f "$LINUX/bin/linux32/filesystem_stdio.so"
+          test -f "$LINUX/portal2/bin/linux32/client.so"
+
+          mkdir -p config "$OUT"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          Path("config/local.json").write_text(json.dumps({
+              "game": "portal2",
+              "linux_root": os.environ["RUNNER_TEMP"] + "/portal2-linux-661"
+          }, indent=2) + "\n")
+          PY
+          python3 tools/gameprep.py --game portal2 --config config/local.json --out "$OUT/prep"
+          test -s "$OUT/prep/layout.json"
+
+          mv "$LINUX" "$OUT/linux"
+          mkdir -p "$OUT/game"
+          for d in bin platform update portal2 portal2_dlc1 portal2_dlc2; do
+            mv "$GAME/$d" "$OUT/game/$d"
+          done
+
+          echo "Prepared folder sizes:"
+          du -sh "$OUT" "$OUT/linux" "$OUT/game" "$OUT/prep"
+          echo "Required data and prep layout verified."
+
+      - name: Create independent iPad-friendly ZIP archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/portal2-ios-data" "$RUNNER_TEMP/release-assets" <<'PY'
+          import hashlib
+          import os
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          out = Path(sys.argv[2])
+          out.mkdir(parents=True, exist_ok=True)
+          limit = 1_700_000_000  # comfortably below GitHub's 2 GB per-asset limit
+          files = sorted(p for p in root.rglob("*") if p.is_file())
+          if not files:
+              raise SystemExit("No data files found")
+
+          batches = []
+          batch = []
+          size = 0
+          for path in files:
+              n = path.stat().st_size
+              if n > limit:
+                  raise SystemExit(f"One file exceeds the archive limit: {path} ({n} bytes)")
+              if batch and size + n > limit:
+                  batches.append(batch)
+                  batch, size = [], 0
+              batch.append(path)
+              size += n
+          if batch:
+              batches.append(batch)
+
+          sums = []
+          for index, paths in enumerate(batches):
+              archive = out / f"portal2-ios-data-{index + 1:02d}.zip"
+              with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
+                  for path in paths:
+                      z.write(path, path.relative_to(root).as_posix())
+              digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+              sums.append(f"{digest}  {archive.name}")
+              print(f"Created {archive.name}: {archive.stat().st_size} bytes, {len(paths)} files")
+              # Free runner disk space as each self-contained ZIP is completed.
+              for path in paths:
+                  path.unlink()
+          (out / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+          print(f"Created {len(batches)} independent archives.")
+          PY
+          ls -lh "$RUNNER_TEMP/release-assets"
+          df -h
+
+      - name: Upload the data package to the private repository release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+          TAG="portal2-ios-data-$RUN_ID"
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/release-assets"/portal2-ios-data-*.zip \
+            "$RUNNER_TEMP/release-assets/SHA256SUMS.txt" \
+            --repo "$TARGET_REPO" \
+            --title "Portal 2 iOS data package ($RUN_ID)" \
+            --notes "Personal Portal 2 iOS data package built from the owner's Steam depots 621 and 661. Each ZIP is independent and contains paths relative to the app's Documents folder (linux/, game/, prep/). Download every ZIP and extract its contents into the Portal 2 app's Documents folder. Verify with SHA256SUMS.txt. Do not redistribute." \
+            --target main
+          echo "Private release created: $TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download every portal2-ios-data-*.zip and extract into the Portal 2 app's Documents folder." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary Steam session data
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/steam-home" "$RUNNER_TEMP/depotdownloader"
