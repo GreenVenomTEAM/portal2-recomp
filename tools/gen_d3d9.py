@@ -546,7 +546,7 @@ def thunk(interfaces, method):
             lines.append(f'    D3d9HostLocked h_{n}; void *a_{n} = d3d9_locked_in(c, g_{n}, &h_{n}, {size});')
             after.append(f'    d3d9_{p.kind}_out(c, g_{n}, &h_{n}, hr >= 0);')
         elif p.kind in ('shader', 'decl', 'rgndata'):
-            lines.append(f'    const void *a_{n} = d3d9_{p.kind}(c, g_{n});')
+            lines.append(f'    {("const uint32_t *" if p.kind == "shader" else "const void *")}a_{n} = d3d9_{p.kind}(c, g_{n});')
         call_args.append(f'a_{n}')
         types.append('void **' if p.kind in ('pp', 'child', 'owned', 'lockptr') else
                      'const uint32_t *' if p.kind == 'shader' else

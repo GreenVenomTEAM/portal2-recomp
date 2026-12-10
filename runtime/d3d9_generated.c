@@ -424,7 +424,7 @@ static void t_IDirect3DDevice9_CreateVertexDeclaration(CPU *c, void *self, uint3
 static void t_IDirect3DDevice9_CreateVertexShader(CPU *c, void *self, uint32_t a) {
     uint32_t g_pFunction = R32(a + 0);
     uint32_t g_ppShader = R32(a + 4);
-    const void *a_pFunction = d3d9_shader(c, g_pFunction);
+    const uint32_t *a_pFunction = d3d9_shader(c, g_pFunction);
     void *h_ppShader = NULL, **a_ppShader = d3d9_out_slot(c, g_ppShader) ? &h_ppShader : NULL;
     int32_t hr = D3D9_HOST(((int32_t (*)(void *, const void *, void **))D3D9_VTBL(self)[91])(self, a_pFunction, a_ppShader));
     d3d9_iface_out(c, g_ppShader, h_ppShader, D3D9_IDirect3DVertexShader9);

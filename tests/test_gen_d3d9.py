@@ -64,7 +64,7 @@ class Table(unittest.TestCase):
             'adapterid': 'D3d9HostAdapterId *',
             'lockrect': 'D3d9HostLocked *',
             'lockbox': 'D3d9HostLocked *',
-            'shader': 'const void *',
+            'shader': 'const uint32_t *',
             'decl': 'const void *',
             'rgndata': 'const void *',
         }
