@@ -105,7 +105,7 @@ jobs:
             exit 1
           fi
 
-          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,publishedAt \\
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,publishedAt \
             --jq '[.[] | select(.tagName | startswith("portal2-game-data-621-"))] | sort_by(.publishedAt) | last | .tagName')"
           if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
             echo "::error::No saved Portal 2 game-data depot 621 release was found."
@@ -116,16 +116,15 @@ jobs:
           PARTS="$RUNNER_TEMP/portal2-game-data-parts"
           GAME_ROOT="$RUNNER_TEMP/portal2-game-plugins"
           mkdir -p "$PARTS" "$GAME_ROOT"
-          gh release download "$TAG" --repo "$PRIVATE_REPO" \\
-            --pattern 'portal2-game-data.tar.part-*' \\
-            --pattern SHA256SUMS.txt \\
+          gh release download "$TAG" --repo "$PRIVATE_REPO" \
+            --pattern 'portal2-game-data.tar.part-*' \
+            --pattern SHA256SUMS.txt \
             --dir "$PARTS"
 
           cd "$PARTS"
           test -s SHA256SUMS.txt
           shasum -a 256 -c SHA256SUMS.txt
-          PART_COUNT="$(find . -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' | wc -l | tr -d ' ') "
-          PART_COUNT="$(echo "$PART_COUNT" | tr -d ' ') "
+          PART_COUNT="$(find . -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' | wc -l | tr -d '[:space:]')"
           test "$PART_COUNT" -gt 0
           echo "Verified $PART_COUNT archive parts; streaming only the Miles plugins needed by the iOS build."
 
