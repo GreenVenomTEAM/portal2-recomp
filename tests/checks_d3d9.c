@@ -831,7 +831,7 @@ static void gamma_set(void *self, uint32_t chain, uint32_t flags, const void *ra
     (void)self; (void)chain; (void)flags; assert(ramp); ++gamma_seen.library_calls;
 }
 static Fake gamma_chain;
-static int32_t gamma_get_chain(void *self, uint32_t index, Fake **out) {
+static int32_t gamma_get_chain(void *self, uint32_t index, void **out) {
     (void)self; assert(index == 0); ++gamma_chain.refs; *out = &gamma_chain; return 0;
 }
 static int32_t gamma_params(void *self, D3d9HostParams *p) {
