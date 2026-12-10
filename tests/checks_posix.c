@@ -154,7 +154,7 @@ RT_CHECK(posix_getcwd_size_errors_match_glibc) {
 RT_CHECK(posix_directory_listing_merges_sources) {
     setup();
     char names[512];
-    listing("dir", 0, names, sizeof(names)); assert(!strcmp(names, "x,y,z"));
+    listing("dir", 0, names, sizeof(names)); fprintf(stderr, "[dir-list-debug] first listing: <%s>\\n", names); assert(!strcmp(names, "x,y,z"));
     // Une copie utilisateur masque l'original sans doublon.
     uint32_t mode = gstr("wb");
     uint32_t file = call("fopen", 2, gstr(game_path("dir/x")), mode); assert(file);
