@@ -1723,7 +1723,7 @@ RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
 static atomic_int relock_in_unlock, relock_done;
 static int32_t relock_unlock(void *opaque) {
     HostBuffer *self = opaque; ++self->unlocks;
-    if (((Fake *)self)->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
+    if (self->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
         atomic_store(&relock_in_unlock, 1);
         while (!atomic_load(&relock_done)) usleep(100);
     }
