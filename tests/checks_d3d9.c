@@ -71,7 +71,7 @@ static int32_t chain_query(void *self, const uint8_t *iid, void **out) {
     Fake *typed = memcmp(iid, iid_unknown, 16) ? &chain_typed : self;
     ++typed->refs; *out = typed; return 0;
 }
-static int32_t surface_container(void *self, const uint8_t *iid, void **out) {
+static int32_t surface_container(void *self, const void *iid, void **out) {
     (void)self; assert(!memcmp(iid, iid_unknown, 16));
     ++chain.refs; *out = &chain; return 0;   // conteneur jamais vu par le pont
 }
