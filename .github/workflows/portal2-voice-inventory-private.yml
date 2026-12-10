@@ -1,0 +1,240 @@
+name: Inspect Portal 2 voice assets in private depot 621
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal2-voice-inventory
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Prepare workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/powershell || true
+          mkdir -p "$RUNNER_TEMP/depot-parts" "$RUNNER_TEMP/reports"
+          df -h
+
+      - name: Find and download the existing private depot 621 release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::PRIVATE_REPO_TOKEN is missing"; exit 1; }
+          TAG="$(gh release list --repo "$TARGET_REPO" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("portal2-game-data-621-"))] | sort_by(.createdAt) | last | .tagName')"
+          test -n "$TAG" && [ "$TAG" != "null" ] || {
+            echo "::error::No saved portal2-game-data-621-* release found in $TARGET_REPO"
+            exit 1
+          }
+          echo "Using existing private release: $TAG"
+          gh release download "$TAG" --repo "$TARGET_REPO" \
+            --pattern 'portal2-game-data.tar.part-*' \
+            --dir "$RUNNER_TEMP/depot-parts"
+          PART_COUNT="$(find "$RUNNER_TEMP/depot-parts" -maxdepth 1 -name 'portal2-game-data.tar.part-*' | wc -l)"
+          [ "$PART_COUNT" -gt 0 ] || { echo "::error::No depot archive parts downloaded"; exit 1; }
+          echo "Downloaded $PART_COUNT existing archive parts; no Steam QR login or depot redownload needed."
+          ls -lh "$RUNNER_TEMP/depot-parts"
+
+      - name: Scan VPK directory indexes for voice and sound entries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/scan_vpk.py" <<'PY'
+          import io, json, os, re, subprocess, sys, tarfile
+          from pathlib import Path
+
+          parts_dir = Path(os.environ["RUNNER_TEMP"]) / "depot-parts"
+          part_files = sorted(parts_dir.glob("portal2-game-data.tar.part-*"))
+          if not part_files:
+              raise SystemExit("No depot archive parts found")
+
+          def cstring(buf):
+              data = bytearray()
+              while True:
+                  b = buf.read(1)
+                  if not b:
+                      raise ValueError("Unexpected end of VPK directory tree while reading string")
+                  if b == b"\\0":
+                      return data.decode("utf-8", "replace")
+                  data.extend(b)
+                  if len(data) > 1024 * 1024:
+                      raise ValueError("Unreasonably long VPK string")
+
+          def parse_vpk(stream):
+              header = stream.read(12)
+              if len(header) != 12:
+                  raise ValueError("VPK header is truncated")
+              signature, version, tree_size = __import__("struct").unpack("<III", header)
+              if signature != 0x55AA1234:
+                  raise ValueError(f"Bad VPK signature: 0x{signature:08x}")
+              if version == 1:
+                  pass
+              elif version == 2:
+                  extra = stream.read(16)
+                  if len(extra) != 16:
+                      raise ValueError("VPK v2 header is truncated")
+              else:
+                  raise ValueError(f"Unsupported VPK version {version}")
+              tree = io.BytesIO(stream.read(tree_size))
+              if len(tree.getvalue()) != tree_size:
+                  raise ValueError("VPK directory tree is truncated")
+
+              entries = []
+              while True:
+                  ext = cstring(tree)
+                  if not ext:
+                      break
+                  while True:
+                      directory = cstring(tree)
+                      if not directory:
+                          break
+                      while True:
+                          filename = cstring(tree)
+                          if not filename:
+                              break
+                          meta = tree.read(18)
+                          if len(meta) != 18:
+                              raise ValueError("Truncated VPK file entry")
+                          crc, preload, archive_index, offset, length, terminator = __import__("struct").unpack("<IHHIIH", meta)
+                          if terminator != 0xFFFF:
+                              raise ValueError("Invalid VPK entry terminator")
+                          if len(tree.read(preload)) != preload:
+                              raise ValueError("Truncated VPK preload data")
+                          name = filename if ext == " " else filename + "." + ext
+                          path = name if directory == " " else directory + "/" + name
+                          entries.append({
+                              "path": path.replace("\\", "/"),
+                              "extension": ext,
+                              "preload_bytes": preload,
+                              "archive_index": archive_index,
+                              "offset": offset,
+                              "length": length
+                          })
+              return version, entries
+
+          audio_exts = {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus"}
+          voice_re = re.compile(r"(^|/)sound/vo(/|_)|(^|/)vo(/|_)|voice|vo\\d", re.I)
+          vpk_reports = []
+          errors = []
+          total_entries = sound_count = voice_count = voice_audio_count = 0
+
+          # Stream the split tar directly into tarfile: avoids reassembling or extracting the 11+ GB depot.
+          cat = subprocess.Popen(["bash", "-lc", 'cat "$RUNNER_TEMP"/depot-parts/portal2-game-data.tar.part-*'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=os.environ.copy())
+          try:
+              with tarfile.open(fileobj=cat.stdout, mode="r|*") as archive:
+                  for member in archive:
+                      if not member.isfile() or not member.name.lower().endswith("_dir.vpk"):
+                          continue
+                      extracted = archive.extractfile(member)
+                      if extracted is None:
+                          continue
+                      try:
+                          version, entries = parse_vpk(extracted)
+                          sound_entries = [e for e in entries if e["path"].lower().startswith("sound/") or "/sound/" in e["path"].lower()]
+                          voice_entries = [e for e in entries if voice_re.search(e["path"])]
+                          voice_audio = [e for e in voice_entries if Path(e["path"]).suffix.lower() in audio_exts]
+                          total_entries += len(entries)
+                          sound_count += len(sound_entries)
+                          voice_count += len(voice_entries)
+                          voice_audio_count += len(voice_audio)
+                          vpk_reports.append({
+                              "archive": member.name,
+                              "version": version,
+                              "entry_count": len(entries),
+                              "sound_entry_count": len(sound_entries),
+                              "voice_entry_count": len(voice_entries),
+                              "voice_audio_count": len(voice_audio),
+                              "voice_entries": voice_entries
+                          })
+                      except Exception as exc:
+                          errors.append({"archive": member.name, "error": str(exc)})
+          finally:
+              if cat.stdout:
+                  cat.stdout.close()
+              stderr = cat.stderr.read().decode("utf-8", "replace") if cat.stderr else ""
+              rc = cat.wait()
+              if rc != 0:
+                  errors.append({"archive": "tar stream", "error": stderr[-4000:] or f"cat exited {rc}"})
+
+          result = {
+              "source": "existing private Portal 2 depot 621 release",
+              "vpk_directory_archives_found": len(vpk_reports) + len(errors),
+              "parsed_vpk_count": len(vpk_reports),
+              "total_indexed_entries": total_entries,
+              "sound_entries": sound_count,
+              "voice_path_entries": voice_count,
+              "voice_audio_candidates": voice_audio_count,
+              "errors": errors,
+              "vpk_archives": vpk_reports
+          }
+          out = Path(os.environ["RUNNER_TEMP"]) / "reports"
+          out.mkdir(exist_ok=True)
+          (out / "portal2-voice-inventory.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+
+          lines = [
+              "PORTAL 2 — VOICE / SOUND VPK INVENTORY",
+              "Source: existing private depot 621 release (no audio files extracted or republished)",
+              "",
+              f"VPK directory archives parsed: {len(vpk_reports)}",
+              f"Total indexed entries: {total_entries}",
+              f"Sound-path entries: {sound_count}",
+              f"Voice-path entries: {voice_count}",
+              f"Voice audio candidates: {voice_audio_count}",
+              ""
+          ]
+          for report in vpk_reports:
+              lines += [
+                  f"## {report['archive']}",
+                  f"VPK v{report['version']} | entries={report['entry_count']} | sound={report['sound_entry_count']} | voice={report['voice_entry_count']} | voice-audio={report['voice_audio_count']}"
+              ]
+              lines.extend("  " + item["path"] for item in report["voice_entries"])
+              lines.append("")
+          if errors:
+              lines += ["## SCAN ERRORS"]
+              lines.extend(f"{e['archive']}: {e['error']}" for e in errors)
+          if not vpk_reports:
+              lines += ["", "No parseable *_dir.vpk index was found. Check the errors section and archive layout."]
+          (out / "portal2-voice-inventory.txt").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+          print("\\n".join(lines[:40]))
+          if not vpk_reports:
+              raise SystemExit("No VPK directory indexes could be parsed; see report for details")
+          PY
+          RUNNER_TEMP="$RUNNER_TEMP" python3 "$RUNNER_TEMP/scan_vpk.py"
+          ls -lh "$RUNNER_TEMP/reports"
+
+      - name: Upload diagnostic reports as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal2-voice-inventory
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the reports to the private repository release
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TARGET_REPO: GreenVenomTEAM/-
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="portal2-voice-inventory-$RUN_ID"
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/reports/portal2-voice-inventory.txt" \
+            "$RUNNER_TEMP/reports/portal2-voice-inventory.json" \
+            --repo "$TARGET_REPO" \
+            --title "Portal 2 voice inventory ($RUN_ID)" \
+            --notes "Diagnostic inventory of voice/sound paths indexed in Portal 2 depot 621 VPK directory files. No game audio files are included."
+          echo "Private report release: $TAG" >> "$GITHUB_STEP_SUMMARY"
