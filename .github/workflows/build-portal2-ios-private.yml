@@ -94,6 +94,99 @@ jobs:
           du -sh "$ROOT"
           echo "Core ELF files verified."
 
+      - name: Download saved Portal 2 game-data depot 621 and extract Miles plugins
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Repository secret PRIVATE_REPO_TOKEN is missing."
+            exit 1
+          fi
+
+          TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,publishedAt \\
+            --jq '[.[] | select(.tagName | startswith("portal2-game-data-621-"))] | sort_by(.publishedAt) | last | .tagName')"
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::No saved Portal 2 game-data depot 621 release was found."
+            exit 1
+          fi
+          echo "Using existing private game-data release: $TAG"
+
+          PARTS="$RUNNER_TEMP/portal2-game-data-parts"
+          GAME_ROOT="$RUNNER_TEMP/portal2-game-plugins"
+          mkdir -p "$PARTS" "$GAME_ROOT"
+          gh release download "$TAG" --repo "$PRIVATE_REPO" \\
+            --pattern 'portal2-game-data.tar.part-*' \\
+            --pattern SHA256SUMS.txt \\
+            --dir "$PARTS"
+
+          cd "$PARTS"
+          test -s SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          PART_COUNT="$(find . -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' | wc -l | tr -d ' ') "
+          PART_COUNT="$(echo "$PART_COUNT" | tr -d ' ') "
+          test "$PART_COUNT" -gt 0
+          echo "Verified $PART_COUNT archive parts; streaming only the Miles plugins needed by the iOS build."
+
+          GAME_ROOT="$GAME_ROOT" PARTS="$PARTS" python3 - <<'PY'
+          import glob, os, shutil, subprocess, tarfile
+          from pathlib import Path
+
+          parts = sorted(glob.glob(str(Path(os.environ["PARTS"]) / "portal2-game-data.tar.part-*")))
+          if not parts:
+              raise SystemExit("No Portal 2 depot 621 archive parts were downloaded")
+
+          wanted = {
+              "bin/linux32/mssmp3.asi",
+              "bin/linux32/mssvoice.asi",
+              "bin/linux32/binkawin.asi",
+              "bin/linux32/mssmixer.mix",
+              "portal2/resource/game.icns",
+          }
+          root = Path(os.environ["GAME_ROOT"])
+          found = set()
+          cat = subprocess.Popen(["cat", *parts], stdout=subprocess.PIPE)
+          try:
+              with tarfile.open(fileobj=cat.stdout, mode="r|*") as archive:
+                  for member in archive:
+                      name = member.name
+                      while name.startswith("./"):
+                          name = name[2:]
+                      if name not in wanted or not member.isfile():
+                          continue
+                      source = archive.extractfile(member)
+                      if source is None:
+                          raise SystemExit(f"Cannot read archived file: {name}")
+                      destination = root / name
+                      destination.parent.mkdir(parents=True, exist_ok=True)
+                      with source, destination.open("wb") as output:
+                          shutil.copyfileobj(source, output, 8 * 1024 * 1024)
+                      found.add(name)
+                      print(f"Extracted {name} ({destination.stat().st_size} bytes)")
+              # tarfile stops at the tar end markers; drain the remaining pipe so cat exits cleanly.
+              with open(os.devnull, "wb") as sink:
+                  shutil.copyfileobj(cat.stdout, sink, 8 * 1024 * 1024)
+              cat.stdout.close()
+              status = cat.wait()
+              if status:
+                  raise SystemExit(f"Reading the split depot archive failed (cat exit {status})")
+          finally:
+              if cat.poll() is None:
+                  cat.kill()
+                  cat.wait()
+
+          required = "bin/linux32/mssmp3.asi"
+          if required not in found:
+              raise SystemExit("Required Miles MP3 voice decoder bin/linux32/mssmp3.asi is absent from depot 621")
+          print("Miles voice decoder verified; optional plugins:", sorted(found - {required}))
+          PY
+
+          # Discard the multi-GB depot parts before restoring the build cache.
+          rm -rf "$PARTS"
+          echo "GAME_DATA_ROOT=$GAME_ROOT" >> "$GITHUB_ENV"
+          du -sh "$GAME_ROOT"
+
       - name: Restore the latest private compilation cache
         id: restore_cache
         env:
@@ -148,13 +241,18 @@ jobs:
         env:
           DEPOT_ROOT: ${{ runner.temp }}/portal2-depot/root
           DEPOT_ARCHIVE: ${{ runner.temp }}/portal2-depot/archive/portal2-linux-depot-661.tar.gz
+          GAME_DATA_ROOT: ${{ runner.temp }}/portal2-game-plugins
         run: |
           set -euo pipefail
           mkdir -p config
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          config = {"game": "portal2", "linux_root": os.environ["DEPOT_ROOT"]}
+          config = {
+              "game": "portal2",
+              "linux_root": os.environ["DEPOT_ROOT"],
+              "game_root": os.environ["GAME_DATA_ROOT"],
+          }
           Path("config/local.json").write_text(json.dumps(config, indent=2) + "\n")
           PY
           DEPOT_SHA="$(shasum -a 256 "$DEPOT_ARCHIVE" tools/gameprep.py tools/elfprep.py tools/games.py | shasum -a 256 | awk '{print $1}')"
@@ -210,6 +308,12 @@ jobs:
             --unsigned \
             --deps "$IOS_DEPS/device" \
             --jobs "$(sysctl -n hw.ncpu)"
+
+          test -s build/game/gen/pe/pe_mssmp3.c || {
+            echo "::error::The Miles MP3 voice decoder was not included in the iOS build."
+            exit 1
+          }
+          echo "Verified generated Miles voice decoder source in the iOS build."
 
           APP="build/ios/device/Portal2.app"
           test -d "$APP"
