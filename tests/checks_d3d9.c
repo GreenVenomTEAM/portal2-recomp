@@ -1509,21 +1509,21 @@ RT_CHECK(d3d9_upstream_fullscreen_state_per_object) {
 // ABI amont : Lock rend de la mémoire hôte ordinaire, que d3d9_lock.c aliase
 // dans l'espace invité (mêmes pages physiques).
 typedef struct { void **vtbl; uint8_t *bits; uint32_t size, locks, unlocks; } HostBuffer;
-static int32_t hb_lock(HostBuffer *self, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
-    (void)size; (void)flags; ++((Fake *)self)->locks; *out = ((Fake *)self)->bits + offset; return 0;
+static int32_t hb_lock(void *opaque, uint32_t offset, uint32_t size, void **out, uint32_t flags) {
+    HostBuffer *self = opaque; (void)size; (void)flags; ++self->locks; *out = self->bits + offset; return 0;
 }
-static int32_t hb_unlock(HostBuffer *self) { ++((Fake *)self)->unlocks; return 0; }
-static int32_t hb_desc(HostBuffer *self, uint32_t *desc) { memset(desc, 0, 24); desc[4] = ((Fake *)self)->size; return 0; }
+static int32_t hb_unlock(void *opaque) { HostBuffer *self = opaque; ++self->unlocks; return 0; }
+static int32_t hb_desc(void *opaque, uint32_t *desc) { HostBuffer *self = opaque; memset(desc, 0, 24); desc[4] = self->size; return 0; }
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostTexture;
-static int32_t ht_level_desc(HostTexture *self, uint32_t level, uint32_t *desc) {
-    assert(level == 1); memset(desc, 0, 32); desc[0] = ((Fake *)self)->format; desc[6] = ((Fake *)self)->width; desc[7] = ((Fake *)self)->height; return 0;
+static int32_t ht_level_desc(void *opaque, uint32_t level, uint32_t *desc) {
+    HostTexture *self = opaque; assert(level == 1); memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
 }
-static int32_t ht_lock(HostTexture *self, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
-    (void)flags; assert(level == 1);
-    size_t offset = rect ? (size_t)rect[1] / 4 * ((Fake *)self)->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
-    locked->Pitch = (int32_t)((Fake *)self)->pitch; locked->pBits = ((Fake *)self)->bits + offset; return 0;
+static int32_t ht_lock(void *opaque, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    HostTexture *self = opaque; (void)flags; assert(level == 1);
+    size_t offset = rect ? (size_t)rect[1] / 4 * self->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
+    locked->Pitch = (int32_t)self->pitch; locked->pBits = self->bits + offset; return 0;
 }
-static int32_t ht_unlock(HostTexture *self, uint32_t level) { (void)self; assert(level == 1); return 0; }
+static int32_t ht_unlock(void *opaque, uint32_t level) { (void)opaque; assert(level == 1); return 0; }
 
 uint32_t rt_vm_mapped_bytes(void);   // vm.c
 RT_CHECK(d3d9_lock_aliases_host_memory) {
@@ -1603,16 +1603,16 @@ RT_CHECK(d3d9_lock_aliases_host_memory) {
 // projetée : un alias trop long échoue (vm_remap), un alias trop court laisse
 // le dernier octet hors de la vue invitée.
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostSurface;
-static int32_t hs_desc(HostSurface *self, uint32_t *desc) {
-    memset(desc, 0, 32); desc[0] = ((Fake *)self)->format; desc[6] = ((Fake *)self)->width; desc[7] = ((Fake *)self)->height; return 0;
+static int32_t hs_desc(void *opaque, uint32_t *desc) {
+    HostSurface *self = opaque; memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
 }
-static int32_t hs_lock(HostSurface *self, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
-    (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
-    locked->Pitch = (int32_t)((Fake *)self)->pitch;
-    locked->pBits = ((Fake *)self)->bits + (rect ? (size_t)rect[1] * ((Fake *)self)->pitch + (size_t)rect[0] : 0);
+static int32_t hs_lock(void *opaque, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
+    HostSurface *self = opaque; (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
+    locked->Pitch = (int32_t)self->pitch;
+    locked->pBits = self->bits + (rect ? (size_t)rect[1] * self->pitch + (size_t)rect[0] : 0);
     return 0;
 }
-static int32_t hs_unlock(HostSurface *self) { (void)self; return 0; }
+static int32_t hs_unlock(void *opaque) { (void)opaque; return 0; }
 static uint8_t *guarded(size_t length, void **region, size_t *region_size) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE), body = (length + page - 1) / page * page;
     *region_size = body + page;
@@ -1673,16 +1673,16 @@ RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
 // LockBox ATI2 : un octet par texel aussi (e2e ati2.rs,
 // an_ati2_scratch_volume_locks_a_byte_per_texel : 24x8x8 → ligne 24, tranche 192).
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, slice, width, height, depth, format; } HostVolume;
-static int32_t hv_desc(HostVolume *self, uint32_t *desc) {
-    memset(desc, 0, 28); desc[0] = ((Fake *)self)->format; desc[4] = ((Fake *)self)->width; desc[5] = ((Fake *)self)->height; desc[6] = ((Fake *)self)->depth; return 0;
+static int32_t hv_desc(void *opaque, uint32_t *desc) {
+    HostVolume *self = opaque; memset(desc, 0, 28); desc[0] = self->format; desc[4] = self->width; desc[5] = self->height; desc[6] = self->depth; return 0;
 }
-static int32_t hv_lock(HostVolume *self, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
-    (void)flags;
-    locked->Pitch = (int32_t)((Fake *)self)->pitch; locked->SlicePitch = (int32_t)((Fake *)self)->slice;
-    locked->pBits = ((Fake *)self)->bits + (box ? (size_t)box[4] * ((Fake *)self)->slice + (size_t)box[1] * ((Fake *)self)->pitch + box[0] : 0);
+static int32_t hv_lock(void *opaque, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
+    HostVolume *self = opaque; (void)flags;
+    locked->Pitch = (int32_t)self->pitch; locked->SlicePitch = (int32_t)self->slice;
+    locked->pBits = self->bits + (box ? (size_t)box[4] * self->slice + (size_t)box[1] * self->pitch + box[0] : 0);
     return 0;
 }
-static int32_t hv_unlock(HostVolume *self) { (void)self; return 0; }
+static int32_t hv_unlock(void *opaque) { (void)opaque; return 0; }
 RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
     up_setup();
     assert(rt_d3d9_available() && rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM);
@@ -1721,8 +1721,8 @@ RT_CHECK(d3d9_lock_box_alias_sized_like_mtld3d) {
 // Lock d'un autre thread pendant l'Unlock hôte du premier (verrou invité
 // relâché) : l'alias neuf reste valable jusqu'à son propre Unlock.
 static atomic_int relock_in_unlock, relock_done;
-static int32_t relock_unlock(HostBuffer *self) {
-    ++((Fake *)self)->unlocks;
+static int32_t relock_unlock(void *opaque) {
+    HostBuffer *self = opaque; ++self->unlocks;
     if (((Fake *)self)->unlocks == 1) {   // premier Unlock : attend le Lock de l'autre thread
         atomic_store(&relock_in_unlock, 1);
         while (!atomic_load(&relock_done)) usleep(100);
