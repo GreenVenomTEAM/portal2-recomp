@@ -475,7 +475,7 @@ def ctype(param):
         'params': 'D3d9HostParams *', 'params_out': 'D3d9HostParams *',
         'creation': 'D3d9HostCreation *',
         'lockrect': 'D3d9HostLocked *', 'lockbox': 'D3d9HostLocked *',
-        'shader': 'const void *', 'decl': 'const void *', 'rgndata': 'const void *',
+        'shader': 'const uint32_t *', 'decl': 'const void *', 'rgndata': 'const void *',
     }.get(param.kind, 'void *')
 
 
@@ -549,7 +549,8 @@ def thunk(interfaces, method):
             lines.append(f'    const void *a_{n} = d3d9_{p.kind}(c, g_{n});')
         call_args.append(f'a_{n}')
         types.append('void **' if p.kind in ('pp', 'child', 'owned', 'lockptr') else
-                     'const void *' if p.kind in ('shader', 'decl', 'rgndata') else
+                     'const uint32_t *' if p.kind == 'shader' else
+                     'const void *' if p.kind in ('decl', 'rgndata') else
                      'D3d9HostAdapterId *' if p.kind == 'adapterid' else ctype(p))
     after += late
     rtype = RETURNS[method.ret]
