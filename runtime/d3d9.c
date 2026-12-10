@@ -829,8 +829,8 @@ static FullscreenAsked fullscreen_lookup(const void *swap_chain) {
     FullscreenAsked *f = fullscreen_of(swap_chain);
     if (f || !swap_chain || !fullscreen_count) return f ? *f : (FullscreenAsked){0};
     void *device = NULL;
-    if (D3D9_HOST(((int32_t (*)(const void *, void **))D3D9_VTBL(swap_chain)[D3D9_SLOT_IDirect3DSwapChain9_GetDevice])(
-            swap_chain, &device)) < 0 || !device)
+    if (D3D9_HOST(((int32_t (*)(void *, void **))D3D9_VTBL(swap_chain)[D3D9_SLOT_IDirect3DSwapChain9_GetDevice])(
+            (void *)swap_chain, &device)) < 0 || !device)
         return (FullscreenAsked){0};
     f = fullscreen_of(device);
     FullscreenAsked asked = f ? *f : (FullscreenAsked){0};
