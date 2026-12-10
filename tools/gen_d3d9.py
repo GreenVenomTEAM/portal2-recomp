@@ -469,7 +469,14 @@ def size_expr(method, expr):
 
 
 def ctype(param):
-    return {'u': 'uint32_t', 'i': 'int32_t', 'f': 'float'}.get(param.kind, 'void *')
+    return {
+        'u': 'uint32_t', 'i': 'int32_t', 'f': 'float',
+        'adapterid': 'D3d9HostAdapterId *',
+        'params': 'D3d9HostParams *', 'params_out': 'D3d9HostParams *',
+        'creation': 'D3d9HostCreation *',
+        'lockrect': 'D3d9HostLocked *', 'lockbox': 'D3d9HostLocked *',
+        'shader': 'const void *', 'decl': 'const void *', 'rgndata': 'const void *',
+    }.get(param.kind, 'void *')
 
 
 def thunk(interfaces, method):
