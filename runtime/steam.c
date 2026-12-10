@@ -341,9 +341,9 @@ static int virtual_bridge(CPU *c, const char *name, uint32_t table, long iface) 
         // hidden result pointer even for the two-byte digital result; ARM64
         // uses its own structure-return ABI. The compiler translates the host
         // call when the function pointer has the actual return type.
-        typedef struct __attribute__((packed)) { uint8_t state, active; } Digital;
-        typedef struct __attribute__((packed)) { int32_t mode; float x, y; uint8_t active; } Analog;
-        typedef struct { float value[10]; } Motion;
+        typedef SteamInputDigital Digital;
+        typedef SteamInputAnalog Analog;
+        typedef SteamInputMotion Motion;
         uint32_t out = arg(c, 0), object = arg(c, 1), a = c->esp + 12;
         void *host = object && R32(object) == table ? steam_proxy_host(object) : NULL;
         if (!host) fail(c, "Steam: %s called on an object that is not a %s proxy", name, interface_version((size_t)iface));

@@ -154,29 +154,29 @@ static void *user_vtable[64], *stats_vtable[64], *friends_vtable[64], *client_vt
 static Fake fake_user = {user_vtable}, fake_stats = {stats_vtable}, fake_friends = {friends_vtable}, fake_client = {client_vtable};
 static Fake fake_storage = {storage_vtable}, fake_input = {input_vtable};
 static int fake_calls;
-static bool fake_set_float(Fake *self, const char *name, float value) {
+static bool fake_set_float(void *self, const char *name, float value) {
     (void)self; ++fake_calls; return !strcmp(name, "speed") && value == 2.25f;
 }
-static void fake_cloud(Fake *self, bool enabled) { (void)self; ++fake_calls; assert(enabled); }
-static bool fake_file_write(Fake *self, const char *name, const void *data, int32_t size) {
+static void fake_cloud(void *self, bool enabled) { (void)self; ++fake_calls; assert(enabled); }
+static bool fake_file_write(void *self, const char *name, void *data, int32_t size) {
     (void)self; ++fake_calls; return !strcmp(name, "save.sav") && size == 4 && !memcmp(data, "P2SV", 4);
 }
-static void fake_terminate(Fake *self, uint32_t ip, uint16_t port) { (void)self; ++fake_calls; assert(ip == 0x0a000001 && port == 27015); }
-static int32_t fake_controllers(Fake *self, uint64_t *handles) {
-    (void)self; for (int i = 0; i < 16; ++i) handles[i] = i < 2 ? UINT64_C(0x1000000000) + (uint64_t)i : 0; return 2;
+static void fake_terminate(void *self, uint32_t ip, uint16_t port) { (void)self; ++fake_calls; assert(ip == 0x0a000001 && port == 27015); }
+static int32_t fake_controllers(void *self, void *handles) {
+    (void)self; uint64_t *out = handles; for (int i = 0; i < 16; ++i) out[i] = i < 2 ? UINT64_C(0x1000000000) + (uint64_t)i : 0; return 2;
 }
-typedef struct __attribute__((packed)) { uint8_t state, active; } TestDigital;
-typedef struct __attribute__((packed)) { int32_t mode; float x, y; uint8_t active; } TestAnalog;
-typedef struct { float value[10]; } TestMotion;
-static TestDigital fake_digital(Fake *self, uint64_t pad, uint64_t action) {
+typedef SteamInputDigital TestDigital;
+typedef SteamInputAnalog TestAnalog;
+typedef SteamInputMotion TestMotion;
+static TestDigital fake_digital(void *self, uint64_t pad, uint64_t action) {
     assert(self == &fake_input && pad == UINT64_C(0x1122334455667788) && action == UINT64_C(0x8877665544332211));
     return (TestDigital){1, 1};
 }
-static TestAnalog fake_analog(Fake *self, uint64_t pad, uint64_t action) {
+static TestAnalog fake_analog(void *self, uint64_t pad, uint64_t action) {
     assert(self == &fake_input && pad == UINT64_C(0x1122334455667788) && action == UINT64_C(0x8877665544332211));
     return (TestAnalog){3, 0.5f, -0.25f, 1};
 }
-static TestMotion fake_motion(Fake *self, uint64_t pad) {
+static TestMotion fake_motion(void *self, uint64_t pad) {
     assert(self == &fake_input && pad == UINT64_C(0x1122334455667788));
     return (TestMotion){{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f}};
 }
@@ -202,30 +202,30 @@ RT_CHECK(steam_input_struct_results_cross_abis) {
     }
 }
 static const char *ugc_name_seen = "unset";
-static bool fake_ugc_details(Fake *self, uint64_t handle, uint32_t *app, const char **name, int32_t *size, uint64_t *owner) {
+static bool fake_ugc_details(void *self, uint64_t handle, void *app, const char **name, void *size, void *owner) {
     (void)self; assert(handle == UINT64_C(0x1122334455667788) && app && size && owner);
-    *app = 620; *size = 4096; *owner = UINT64_C(0x0110000100000007);
+    *(uint32_t *)app = 620; *(int32_t *)size = 4096; *(uint64_t *)owner = UINT64_C(0x0110000100000007);
     ugc_name_seen = name ? "set" : NULL;
     if (name) *name = "maps/workshop/chamber.bsp";
     return true;
 }
-static uint64_t fake_steamid(Fake *self) { assert(self == &fake_user); return UINT64_C(0x0110000100abcdef); }
-static bool fake_logged_on(Fake *self) { (void)self; return true; }
-static bool fake_data_folder(Fake *self, char *buffer, int size) {
-    (void)self; assert(size == 32); snprintf(buffer, (size_t)size, "/fake/userdata"); return true;
+static uint64_t fake_steamid(void *self) { assert(self == &fake_user); return UINT64_C(0x0110000100abcdef); }
+static bool fake_logged_on(void *self) { (void)self; return true; }
+static bool fake_data_folder(void *self, void *buffer, int size) {
+    (void)self; assert(size == 32); snprintf((char *)buffer, (size_t)size, "/fake/userdata"); return true;
 }
-static bool fake_stat_int(Fake *self, const char *name, int32_t *out) {
-    (void)self; assert(!strcmp(name, "portals")); *out = -42; return true;
+static bool fake_stat_int(void *self, const char *name, void *out) {
+    (void)self; assert(!strcmp(name, "portals")); *(int32_t *)out = -42; return true;
 }
-static bool fake_stat_float(Fake *self, const char *name, float *out) {
-    (void)self; assert(!strcmp(name, "speed")); *out = 1.5f; return true;
+static bool fake_stat_float(void *self, const char *name, void *out) {
+    (void)self; assert(!strcmp(name, "speed")); *(float *)out = 1.5f; return true;
 }
-static uint64_t fake_percentages(Fake *self) { (void)self; return UINT64_C(0x1122334455667788); }
-static const char *fake_persona(Fake *self) { (void)self; return "Chell"; }
-static const char *fake_friend_persona(Fake *self, uint64_t id) {
+static uint64_t fake_percentages(void *self) { (void)self; return UINT64_C(0x1122334455667788); }
+static const char *fake_persona(void *self) { (void)self; return "Chell"; }
+static const char *fake_friend_persona(void *self, uint64_t id) {
     (void)self; return id == UINT64_C(0x0110000100000007) ? "Wheatley" : "?";
 }
-static void *fake_get_user(Fake *self, int32_t user, int32_t pipe, const char *version) {
+static void *fake_get_user(void *self, int32_t user, int32_t pipe, const char *version) {
     (void)self; assert(user == 3 && pipe == 4 && !strcmp(version, "SteamUser021")); return &fake_user;
 }
 
@@ -475,7 +475,7 @@ RT_CHECK(steam_game_stats_marshals_uint64) {
 // Faux ISteamRemoteStorage016 : publication Workshop du Puzzle Maker. Les
 // SteamParamStringArray_t invités ({char **, int32}, pointeurs 32 bits) doivent
 // arriver en tableaux hôtes ; un pointeur nul reste nul, un tableau vide n'a pas de chaînes.
-typedef struct { const char **strings; int32_t count; } WsTags;
+typedef SteamParamStringArray WsTags;
 static unsigned ws_calls;
 static uint64_t ws_publish(void *self, const char *file, const char *preview, uint32_t app, const char *title,
                            const char *description, int32_t visibility, WsTags *tags, int32_t type) {

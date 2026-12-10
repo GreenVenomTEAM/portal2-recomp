@@ -1439,7 +1439,7 @@ static void *fx_vtbl[134], *fx_chain_vtbl[12];
 static Fake fx_device = {fx_vtbl, 0, 0, NULL, NULL}, fx_implicit = {fx_chain_vtbl, 0, 0, NULL, NULL},
             fx_extra = {fx_chain_vtbl, 0, 0, NULL, NULL};
 static const void *fx_mode;
-static int32_t fx_reset_ex(void *self, D3d9HostParams *pp, const void *mode) {
+static int32_t fx_reset_ex(void *self, D3d9HostParams *pp, void *mode) {
     (void)self; up_note();
     assert(pp->Windowed == 1 && pp->FullScreen_RefreshRateInHz == 0);
     fx_mode = mode;
@@ -1514,14 +1514,14 @@ static int32_t hb_lock(void *opaque, uint32_t offset, uint32_t size, void **out,
     HostBuffer *self = opaque; (void)size; (void)flags; ++self->locks; *out = self->bits + offset; return 0;
 }
 static int32_t hb_unlock(void *opaque) { HostBuffer *self = opaque; ++self->unlocks; return 0; }
-static int32_t hb_desc(void *opaque, uint32_t *desc) { HostBuffer *self = opaque; memset(desc, 0, 24); desc[4] = self->size; return 0; }
+static int32_t hb_desc(void *opaque, void *desc) { HostBuffer *self = opaque; uint32_t *words = desc; memset(words, 0, 24); words[4] = self->size; return 0; }
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostTexture;
-static int32_t ht_level_desc(void *opaque, uint32_t level, uint32_t *desc) {
-    HostTexture *self = opaque; assert(level == 1); memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+static int32_t ht_level_desc(void *opaque, uint32_t level, void *desc) {
+    HostTexture *self = opaque; uint32_t *words = desc; assert(level == 1); memset(words, 0, 32); words[0] = self->format; words[6] = self->width; words[7] = self->height; return 0;
 }
-static int32_t ht_lock(void *opaque, uint32_t level, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
-    HostTexture *self = opaque; (void)flags; assert(level == 1);
-    size_t offset = rect ? (size_t)rect[1] / 4 * self->pitch + (size_t)rect[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
+static int32_t ht_lock(void *opaque, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    HostTexture *self = opaque; const int32_t *r = rect; (void)flags; assert(level == 1);
+    size_t offset = r ? (size_t)r[1] / 4 * self->pitch + (size_t)r[0] / 4 * 16 : 0;   // DXT5 : blocs 4x4 de 16 octets
     locked->Pitch = (int32_t)self->pitch; locked->pBits = self->bits + offset; return 0;
 }
 static int32_t ht_unlock(void *opaque, uint32_t level) { (void)opaque; assert(level == 1); return 0; }
@@ -1604,13 +1604,13 @@ RT_CHECK(d3d9_lock_aliases_host_memory) {
 // projetée : un alias trop long échoue (vm_remap), un alias trop court laisse
 // le dernier octet hors de la vue invitée.
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, width, height, format; } HostSurface;
-static int32_t hs_desc(void *opaque, uint32_t *desc) {
-    HostSurface *self = opaque; memset(desc, 0, 32); desc[0] = self->format; desc[6] = self->width; desc[7] = self->height; return 0;
+static int32_t hs_desc(void *opaque, void *desc) {
+    HostSurface *self = opaque; uint32_t *words = desc; memset(words, 0, 32); words[0] = self->format; words[6] = self->width; words[7] = self->height; return 0;
 }
-static int32_t hs_lock(void *opaque, D3d9HostLocked *locked, const int32_t *rect, uint32_t flags) {
-    HostSurface *self = opaque; (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
+static int32_t hs_lock(void *opaque, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
+    HostSurface *self = opaque; const int32_t *r = rect; (void)flags;   // ATI2 et YUV planaires : pointeur à y * pitch + x
     locked->Pitch = (int32_t)self->pitch;
-    locked->pBits = self->bits + (rect ? (size_t)rect[1] * self->pitch + (size_t)rect[0] : 0);
+    locked->pBits = self->bits + (r ? (size_t)r[1] * self->pitch + (size_t)r[0] : 0);
     return 0;
 }
 static int32_t hs_unlock(void *opaque) { (void)opaque; return 0; }
@@ -1674,13 +1674,13 @@ RT_CHECK(d3d9_lock_alias_sized_like_mtld3d) {
 // LockBox ATI2 : un octet par texel aussi (e2e ati2.rs,
 // an_ati2_scratch_volume_locks_a_byte_per_texel : 24x8x8 → ligne 24, tranche 192).
 typedef struct { void **vtbl; uint8_t *bits; uint32_t pitch, slice, width, height, depth, format; } HostVolume;
-static int32_t hv_desc(void *opaque, uint32_t *desc) {
-    HostVolume *self = opaque; memset(desc, 0, 28); desc[0] = self->format; desc[4] = self->width; desc[5] = self->height; desc[6] = self->depth; return 0;
+static int32_t hv_desc(void *opaque, void *desc) {
+    HostVolume *self = opaque; uint32_t *words = desc; memset(words, 0, 28); words[0] = self->format; words[4] = self->width; words[5] = self->height; words[6] = self->depth; return 0;
 }
-static int32_t hv_lock(void *opaque, D3d9HostLocked *locked, const uint32_t *box, uint32_t flags) {
-    HostVolume *self = opaque; (void)flags;
+static int32_t hv_lock(void *opaque, D3d9HostLocked *locked, const void *box, uint32_t flags) {
+    HostVolume *self = opaque; const uint32_t *b = box; (void)flags;
     locked->Pitch = (int32_t)self->pitch; locked->SlicePitch = (int32_t)self->slice;
-    locked->pBits = self->bits + (box ? (size_t)box[4] * self->slice + (size_t)box[1] * self->pitch + box[0] : 0);
+    locked->pBits = self->bits + (b ? (size_t)b[4] * self->slice + (size_t)b[1] * self->pitch + b[0] : 0);
     return 0;
 }
 static int32_t hv_unlock(void *opaque) { (void)opaque; return 0; }
@@ -1789,7 +1789,7 @@ static uint8_t *grp_bits;
 static int32_t grp_level(void *self, uint32_t level, void **out) { (void)self; assert(level == 0); ++grp_tex.refs; *out = &grp_surf; return 0; }
 static uint32_t grp_surf_addref(void *self) { (void)self; return (uint32_t)++grp_tex.refs; }
 static uint32_t grp_surf_release(void *self) { (void)self; return (uint32_t)--grp_tex.refs; }
-static int32_t grp_surf_desc(void *self, uint32_t *desc) { (void)self; memset(desc, 0, 32); desc[0] = 21; desc[6] = 64; desc[7] = 64; return 0; }
+static int32_t grp_surf_desc(void *self, void *desc) { (void)self; uint32_t *words = desc; memset(words, 0, 32); words[0] = 21; words[6] = 64; words[7] = 64; return 0; }
 static int32_t grp_surf_lock(void *self, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     (void)self; (void)rect; (void)flags; locked->Pitch = 256; locked->pBits = grp_bits; return 0;
 }
@@ -1835,7 +1835,7 @@ RT_CHECK(d3d9_lock_alias_released_with_its_group) {
 
 // LockRect par la texture, UnlockRect par la surface du niveau (et l'inverse) :
 // même sous-ressource, l'alias est rendu.
-static int32_t grp_tex_level_desc(void *self, uint32_t level, uint32_t *desc) { return grp_surf_desc(self, desc + 0 * level); }
+static int32_t grp_tex_level_desc(void *self, uint32_t level, void *desc) { return grp_surf_desc(self, (uint8_t *)desc + 0 * level); }
 static int32_t grp_tex_lock(void *self, uint32_t level, D3d9HostLocked *locked, const void *rect, uint32_t flags) {
     assert(level == 0); return grp_surf_lock(self, locked, rect, flags);
 }
@@ -1885,7 +1885,7 @@ RT_CHECK(d3d9_lock_alias_released_through_the_other_interface) {
 enum { CUBE_LEVELS = 6, CUBE_SUBS = 6 * CUBE_LEVELS };
 static void *cube_many_vtbl[22], *cube_many_surf_vtbl[17];
 static Fake cube_many = {cube_many_vtbl, 0, 5, NULL, NULL}, cube_many_surf[CUBE_SUBS];
-static int32_t cm_level_desc(void *self, uint32_t level, uint32_t *desc) { (void)level; return grp_surf_desc(self, desc); }
+static int32_t cm_level_desc(void *self, uint32_t level, void *desc) { (void)level; return grp_surf_desc(self, desc); }
 static int32_t cm_surface(void *self, uint32_t face, uint32_t level, void **out) {
     assert(face < 6 && level < CUBE_LEVELS); ++((Fake *)self)->refs; *out = &cube_many_surf[face * CUBE_LEVELS + level]; return 0;
 }

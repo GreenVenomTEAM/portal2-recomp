@@ -7,6 +7,10 @@
 // Méthode d'interface : `self` est l'objet hôte, `args` l'adresse invitée du premier
 // argument après `this`, `sret` le pointeur caché de retour de structure (ou 0).
 typedef void (*steam_method_fn)(CPU *c, void *self, uint32_t args, uint32_t sret);
+typedef struct { const char **strings; int32_t count; } SteamParamStringArray;
+typedef struct __attribute__((packed)) { uint8_t state, active; } SteamInputDigital;
+typedef struct __attribute__((packed)) { int32_t mode; float x, y; uint8_t active; } SteamInputAnalog;
+typedef struct { float value[10]; } SteamInputMotion;
 typedef struct { const char *version, *klass; uint32_t slots; } SteamInterfaceInfo;
 typedef struct {
     const char *name;      // "SteamUser021::GetSteamID", trié par strcmp
