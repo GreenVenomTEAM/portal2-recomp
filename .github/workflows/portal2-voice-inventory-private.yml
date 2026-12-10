@@ -31,8 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo "::error::PRIVATE_REPO_TOKEN is missing"; exit 1; }
-          TAG="$(gh release list --repo "$TARGET_REPO" --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("portal2-game-data-621-"))] | sort_by(.createdAt) | last | .tagName')"
+          TAG="$(gh release list --repo "$TARGET_REPO" --limit 100 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | startswith("portal2-game-data-621-"))] | sort_by(.publishedAt) | last | .tagName')"
           test -n "$TAG" && [ "$TAG" != "null" ] || {
             echo "::error::No saved portal2-game-data-621-* release found in $TARGET_REPO"
             exit 1
