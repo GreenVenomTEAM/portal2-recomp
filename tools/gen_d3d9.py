@@ -542,7 +542,8 @@ def thunk(interfaces, method):
             lines.append(f'    const void *a_{n} = d3d9_{p.kind}(c, g_{n});')
         call_args.append(f'a_{n}')
         types.append('void **' if p.kind in ('pp', 'child', 'owned', 'lockptr') else
-                     'const void *' if p.kind in ('shader', 'decl', 'rgndata') else ctype(p))
+                     'const void *' if p.kind in ('shader', 'decl', 'rgndata') else
+                     'D3d9HostAdapterId *' if p.kind == 'adapterid' else ctype(p))
     after += late
     rtype = RETURNS[method.ret]
     signature = f'{rtype} (*)({", ".join(["void *"] + types)})'
