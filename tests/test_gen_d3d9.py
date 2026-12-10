@@ -56,6 +56,26 @@ class Table(unittest.TestCase):
         with self.assertRaises(SystemExit):
             gen_d3d9.size_expr(get, 'pSizeOfData*2')   # pointeur utilisé comme scalaire
 
+    def test_host_pointer_types_preserve_struct_signatures(self):
+        expected = {
+            'params': 'D3d9HostParams *',
+            'params_out': 'D3d9HostParams *',
+            'creation': 'D3d9HostCreation *',
+            'adapterid': 'D3d9HostAdapterId *',
+            'lockrect': 'D3d9HostLocked *',
+            'lockbox': 'D3d9HostLocked *',
+            'shader': 'const void *',
+            'decl': 'const void *',
+            'rgndata': 'const void *',
+        }
+        for kind, ctype in expected.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(gen_d3d9.ctype(gen_d3d9.Param(kind, 'p')), ctype)
+
+        table = interfaces()
+        create = next(m for m in table['IDirect3D9'].methods if m.name == 'CreateDevice')
+        self.assertIn('D3d9HostParams *', gen_d3d9.thunk(list(table.values()), create))
+
     def test_unknown_parameter_kind_is_refused(self):
         with self.assertRaises(SystemExit):
             gen_d3d9.parse('interface IUnknown abstract {00000000-0000-0000-C000-000000000046}\n'
