@@ -677,6 +677,7 @@ static void libc_dir(CPU *c, int op) {
         Stream *s = new_stream_record();
         if (!s) { rt_dir_entries_free(entries, count); errno = ENOMEM; rt_save_errno(c); c->eax = 0; return; }
         s->directory = 1; s->entries = entries; s->entry_count = count;
+        fprintf(stderr, "[dir-handle] opendir handle=%08x count=%zu entries=%p\\n", s->handle, count, (void *)entries);
         c->eax = s->handle;
         break;
     }
@@ -697,8 +698,12 @@ static void libc_dir(CPU *c, int op) {
         Stream *s = lookup(c, rt_arg32(c, 0), 1);
         int wide = op == OP_READDIR64;
         c->eax = 0;
-        if (s->position >= s->entry_count) return; // fin : errno inchangé
+        if (s->position >= s->entry_count) {
+            fprintf(stderr, "[dir-handle] readdir handle=%08x position=%zu count=%zu -> EOF\\n", s->handle, s->position, s->entry_count);
+            return; // fin : errno inchangé
+        }
         RtDirEntry *entry = &s->entries[s->position];
+        fprintf(stderr, "[dir-handle] readdir handle=%08x position=%zu count=%zu name=%s wide=%d\\n", s->handle, s->position, s->entry_count, entry->name, wide);
         if (strlen(entry->name) > 255) { errno = ENAMETOOLONG; rt_save_errno(c); return; }
         if (!wide && entry->ino > UINT32_MAX) { ++s->position; errno = EOVERFLOW; rt_save_errno(c); return; }
         uint32_t *slot = wide ? &s->dirent64 : &s->dirent;
