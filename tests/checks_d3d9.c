@@ -63,7 +63,7 @@ static Fake shader = {shader_vtbl, 0, 0, NULL, NULL}, declaration = {shader_vtbl
 
 
 static const uint8_t iid_unknown[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46};
-static int32_t chain_query(void *self, const uint8_t *iid, void **out) {
+static int32_t chain_query(void *self, const void *iid, void **out) {
     if (memcmp(iid, iid_unknown, 16) && memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DSwapChain9].iid, 16)) {
         *out = NULL; return (int32_t)D3D9_E_NOINTERFACE;
     }
@@ -75,7 +75,7 @@ static int32_t surface_container(void *self, const void *iid, void **out) {
     (void)self; assert(!memcmp(iid, iid_unknown, 16));
     ++chain.refs; *out = &chain; return 0;   // conteneur jamais vu par le pont
 }
-static int32_t f_query(void *self, const uint8_t *iid, void **out) {
+static int32_t f_query(void *self, const void *iid, void **out) {
     // Texture : IUnknown, Resource, BaseTexture, Texture.
     const int known = !memcmp(iid, iid_unknown, 16) ||
                       !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DResource9].iid, 16) ||
@@ -612,7 +612,7 @@ static void *multi_a_vtbl[10], *multi_b_vtbl[8];
 static Fake multi_a = {multi_a_vtbl, 0, 0, NULL, NULL}, multi_b = {multi_b_vtbl, 0, 0, NULL, NULL};
 static uint32_t m_addref(void *self) { (void)self; return (uint32_t)++multi_refs; }
 static uint32_t m_release(void *self) { (void)self; assert(multi_refs > 0); return (uint32_t)--multi_refs; }
-static int32_t m_query(void *self, const uint8_t *iid, void **out) {
+static int32_t m_query(void *self, const void *iid, void **out) {
     (void)self;
     Fake *typed = !memcmp(iid, iid_unknown, 16) ? &multi_b
                   : !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DSwapChain9].iid, 16) ? &multi_a
@@ -656,7 +656,7 @@ RT_CHECK(d3d9_iunknown_identity_is_stable_across_interface_pointers) {
 // est le même pointeur : une seule référence rendue au jeu.
 static void *orphan_level_vtbl[17];
 static Fake orphan = {texture_vtbl, 0, 3, NULL, NULL}, orphan_level = {orphan_level_vtbl, 0, 1, NULL, NULL};
-static int32_t orphan_container(void *self, const uint8_t *iid, void **out) {
+static int32_t orphan_container(void *self, const void *iid, void **out) {
     (void)self; assert(!memcmp(iid, iid_unknown, 16));
     ++orphan.refs; *out = &orphan; return 0;
 }
@@ -690,7 +690,7 @@ static void *user_memory_device_vtbl[119];
 static Fake user_memory_device = {user_memory_device_vtbl, 0, 0, NULL, NULL};
 static int user_memory_device_is_ex;
 static struct { unsigned creates; void *shared, *pixels; } user_memory_seen;
-static int32_t user_memory_query(void *self, const uint8_t *iid, void **out) {
+static int32_t user_memory_query(void *self, const void *iid, void **out) {
     if (user_memory_device_is_ex && !memcmp(iid, rt_d3d9_interfaces[D3D9_IDirect3DDevice9Ex].iid, 16)) {
         ++((Fake *)self)->refs; *out = self; return 0;
     }
