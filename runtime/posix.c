@@ -198,7 +198,7 @@ static void scandir_shim(CPU *c, int wide) {
     if (!items || !scratch) error = ENOMEM;
     for (size_t i = 0; i < count && !error; ++i) {
         if (strlen(entries[i].name) > 255) { error = 36; break; }
-        if (!wide && entries[i].ino > UINT32_MAX) { error = 75; break; }
+        // Match readdir and runtime/stat.c: i386 non-wide dirent exposes low 32 inode bits.
         uint32_t entry = rt_alloc(rt_dirent_size(wide, strlen(entries[i].name)));
         if (!entry) { error = 12; break; }
         rt_write_dirent(entry, wide, &entries[i], i + 1);
