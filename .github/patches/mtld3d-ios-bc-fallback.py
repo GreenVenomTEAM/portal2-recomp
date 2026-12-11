@@ -67,7 +67,7 @@ patch(
 )
 patch(
     "windows/core/src/upload_pass.rs",
-    """    /// 3 bpp R8G8B8 widened to Bgra8Unorm, alpha forced opaque.
+    """    /// 3 bpp `R8G8B8` widened to `Bgra8Unorm`, alpha forced opaque.
     R8G8B8 = 5,
 }""",
     """    /// 3 bpp R8G8B8 widened to Bgra8Unorm, alpha forced opaque.
