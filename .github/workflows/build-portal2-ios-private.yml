@@ -196,7 +196,7 @@ jobs:
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
           MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"
-          DEPS_SHA="$(printf '%s\n' "$MTLD3D_FORK_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | awk '{print $1}') | shasum -a 256 | awk '{print $1}'"
+          DEPS_SHA="$( { printf '%s\n' "$MTLD3D_FORK_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch; } | shasum -a 256 | awk '{print $1}' )"
           EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION|deps-$DEPS_SHA"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
