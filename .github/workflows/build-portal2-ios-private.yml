@@ -195,7 +195,8 @@ jobs:
           set -euo pipefail
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-          DEPS_SHA="$(shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | shasum -a 256 | awk '{print $1}')"
+          MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"
+          DEPS_SHA="$(printf '%s\n' "$MTLD3D_FORK_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | awk '{print $1}') | shasum -a 256 | awk '{print $1}'"
           EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION|deps-$DEPS_SHA"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
@@ -232,7 +233,7 @@ jobs:
             du -sh build/game/gen build/ios/device/obj work/ios-deps/device 2>/dev/null || true
           else
             echo "Cache was built with a different Xcode/iOS SDK; discarding incompatible objects and dependencies."
-            rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps
+            rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps work/mtld3d-native-target
           fi
 
       - name: Prepare Portal 2 Linux modules
@@ -293,6 +294,41 @@ jobs:
           done
           du -sh "$PREFIX"
 
+      - name: Build native Metal renderer for iOS
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Match setup.sh: build the pinned native-host fork for arm64 iOS.
+          MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"
+          MTLD3D_SRC="$RUNNER_TEMP/mtld3d-native"
+          METAL_TARGET="$GITHUB_WORKSPACE/work/mtld3d-native-target"
+          METAL_LIB="$METAL_TARGET/aarch64-apple-ios/production/libd3d9metal.a"
+
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+
+          git clone --filter=blob:none https://github.com/kanapitsas/mtld3d.git "$MTLD3D_SRC"
+          git -C "$MTLD3D_SRC" checkout --detach "$MTLD3D_FORK_REV"
+
+          mkdir -p "$METAL_TARGET"
+          echo "Building pinned mtld3d fork for aarch64-apple-ios..."
+          (cd "$MTLD3D_SRC/native" && \
+            CARGO_TARGET_DIR="$METAL_TARGET" \
+            cargo build --profile production --target aarch64-apple-ios)
+
+          test -s "$METAL_LIB" || {
+            echo "::error::mtld3d build did not produce libd3d9metal.a"
+            exit 1
+          }
+          echo "D3D9METAL_IOS=$METAL_LIB" >> "$GITHUB_ENV"
+          du -sh "$METAL_LIB" "$METAL_TARGET"
+
       - name: Compile Portal 2 for iOS (unsigned)
         shell: bash
         env:
@@ -306,6 +342,7 @@ jobs:
             --release \
             --unsigned \
             --deps "$IOS_DEPS/device" \
+            --d3d9metal "$D3D9METAL_IOS" \
             --jobs "$(sysctl -n hw.ncpu)"
 
           test -s build/game/gen/pe/pe_mssmp3.c || {
@@ -355,7 +392,7 @@ jobs:
           OUT="$RUNNER_TEMP/portal2-cache-upload"
           mkdir -p "$OUT"
           PATHS=(build/portal2-ios-cache.meta)
-          for path in build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps; do
+          for path in build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps work/mtld3d-native-target; do
             [ ! -e "$path" ] || PATHS+=("$path")
           done
           if [ "${#PATHS[@]}" -le 1 ]; then
