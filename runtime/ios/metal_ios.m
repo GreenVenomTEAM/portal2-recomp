@@ -48,11 +48,13 @@ static int d3d9metal_linked(void) { return 0; }
 int rt_ios_metal_usable(char *why, size_t size) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) { snprintf(why, size, "no Metal device"); return 0; }
-    // Textures BC (DXT1/3/5) : Source n'a pas d'autre format pour ses textures
-    // compressées, et mtld3d les crée telles quelles.
-    if (!device.supportsBCTextureCompression) { snprintf(why, size, "%s: no BC texture compression", device.name.UTF8String); return 0; }
-    snprintf(why, size, "%s, BC textures, %.0f MiB recommended working set", device.name.UTF8String,
-             (double)device.recommendedMaxWorkingSetSize / (1024.0 * 1024.0));
+    // The iOS mtld3d build decodes BC1/BC2/BC3 blocks in its Metal upload
+    // pass when the GPU has no native BC texture support (e.g. Apple A16).
+    const char *bc_mode = device.supportsBCTextureCompression
+        ? "hardware BC textures"
+        : "software BC1/2/3 Metal decode";
+    snprintf(why, size, "%s, %s, %.0f MiB recommended working set", device.name.UTF8String,
+             bc_mode, (double)device.recommendedMaxWorkingSetSize / (1024.0 * 1024.0));
     return 1;
 }
 
