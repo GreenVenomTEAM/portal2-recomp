@@ -42,7 +42,7 @@ static void presented(void) {
     if (rt_ios_metal_device && frame % 300 == 0) {
         unsigned long long used = (unsigned long long)rt_ios_metal_device.currentAllocatedSize;
         unsigned long long budget = (unsigned long long)rt_ios_metal_device.recommendedMaxWorkingSetSize;
-        fprintf(stderr, "[ios] Metal memory: %.1f / %.1f MiB allocated (%.0f%% of recommended working set)\\n",
+        fprintf(stderr, "[ios] Metal memory: %.1f / %.1f MiB allocated (%.0f%% of recommended working set)\n",
                 (double)used / (1024.0 * 1024.0),
                 (double)budget / (1024.0 * 1024.0),
                 budget ? (double)used * 100.0 / (double)budget : 0.0);
@@ -51,10 +51,10 @@ static void presented(void) {
 static void metal_memory_warning(NSNotification *notification) {
     (void)notification;
     if (rt_ios_metal_device) {
-        fprintf(stderr, "[ios] Metal memory warning: %.1f MiB allocated\\n",
+        fprintf(stderr, "[ios] Metal memory warning: %.1f MiB allocated\n",
                 (double)rt_ios_metal_device.currentAllocatedSize / (1024.0 * 1024.0));
     } else {
-        fprintf(stderr, "[ios] Metal memory warning received\\n");
+        fprintf(stderr, "[ios] Metal memory warning received\n");
     }
 }
 // libd3d9metal.a n'est liée dans l'exécutable qu'avec tools/build_ios.py
