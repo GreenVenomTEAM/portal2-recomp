@@ -403,6 +403,17 @@ patch(
 
 patch(
     "windows/d3d9/src/device.rs",
+    """    /// Running total of bytes occupied by live `D3DPOOL_DEFAULT` resources.""",
+    """    /// Running total of bytes occupied by live and not-yet-retired `D3DPOOL_DEFAULT` resources."""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """    /// Refund a standalone surface's bytes as it retires its Metal textures.""",
+    """    /// Queue a standalone surface's refund behind its Metal texture retirement."""
+)
+
+patch(
+    "windows/d3d9/src/device.rs",
     """    vram_bytes_used: Arc<AtomicU64>,""",
     """    vram_bytes_used: Arc<AtomicU64>,
     /// Bytes of retired textures/surfaces still held by in-flight Metal work.
