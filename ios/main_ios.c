@@ -56,6 +56,25 @@ static void p2_crash_breadcrumb_handler(int signo, siginfo_t *info, void *contex
     return;
 }
 
+// Ask mtld3d for its periodic per-renderer memory breakdown on iOS.
+// Keep the filter narrow: the default logger remains at info everywhere else.
+static void p2_enable_metal_memory_breakdown(void) {
+    const char *filter = "mtld3d::d3d9::mem_watch=debug";
+    const char *given = getenv("RUST_LOG");
+    if (!given || !*given) {
+        setenv("RUST_LOG", filter, 1);
+    } else if (!strstr(given, "mtld3d::d3d9::mem_watch")) {
+        size_t length = strlen(given) + 1 + strlen(filter) + 1;
+        char *joined = malloc(length);
+        if (joined) {
+            snprintf(joined, length, "%s,%s", given, filter);
+            setenv("RUST_LOG", joined, 1);
+            free(joined);
+        }
+    }
+    fprintf(stderr, "[ios] Metal per-renderer memory breakdown enabled\\n");
+}
+
 static void p2_install_metal_crash_breadcrumbs(void) {
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -153,7 +172,7 @@ int main(int argc, char **argv) {
     if (!game->back_taps) setenv("P2_BACKTAP", "0", 0);
     // Rendu Metal (P2_RENDERER=d3d9, Réglages > Rendu) : vérifié avant que
     // src/main.c initialise libd3d9metal ; OpenGL sinon.
-    rt_ios_metal_prepare();
+    p2_enable_metal_memory_breakdown();\n    rt_ios_metal_prepare();
     const char *renderer = getenv("P2_RENDERER");
     if (renderer && !strcmp(renderer, "d3d9"))
         p2_install_metal_crash_breadcrumbs();
