@@ -172,7 +172,8 @@ int main(int argc, char **argv) {
     if (!game->back_taps) setenv("P2_BACKTAP", "0", 0);
     // Rendu Metal (P2_RENDERER=d3d9, Réglages > Rendu) : vérifié avant que
     // src/main.c initialise libd3d9metal ; OpenGL sinon.
-    p2_enable_metal_memory_breakdown();\n    rt_ios_metal_prepare();
+    p2_enable_metal_memory_breakdown();
+    rt_ios_metal_prepare();
     const char *renderer = getenv("P2_RENDERER");
     if (renderer && !strcmp(renderer, "d3d9"))
         p2_install_metal_crash_breadcrumbs();
