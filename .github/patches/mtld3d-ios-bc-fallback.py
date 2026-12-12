@@ -541,13 +541,4 @@ patch(
         )
     {"""
 )
-patch(
-    "windows/d3d9/src/texture.rs",
-    """            && !self.locked[level]
-            && !self.level_dc_open(level)""",
-    """            && self.block_w == 1
-            && !self.locked[level]
-            && !self.level_dc_open(level)"""
-)
-
 print("Applied iOS BC1/BC2/BC3 Metal upload fallback.")
