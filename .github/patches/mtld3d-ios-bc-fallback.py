@@ -300,6 +300,49 @@ patch(
 )
 patch(
     "windows/d3d9/src/texture.rs",
+    """        let bh = self.block_h.max(1);""",
+    """        let software_bc = mtld3d_core::upload_pass::is_block_compressed_upload(
+            self.d3d_format,
+            self.metal_pixel_format,
+        );
+        // BC textures use BGRA8 GPU storage on iOS without hardware BC support.
+        // Charge their actual GPU footprint, not the smaller DXT staging layout.
+        let bh = if software_bc { 1 } else { self.block_h.max(1) };"""
+)
+patch(
+    "windows/d3d9/src/texture.rs",
+    """        if self.render_scale.is_identity() {
+            return (self.mip_bytes_per_row[level], self.mip_heights[level]);
+        }""",
+    """        if self.render_scale.is_identity() {
+            if mtld3d_core::upload_pass::is_block_compressed_upload(
+                self.d3d_format,
+                self.metal_pixel_format,
+            ) {
+                return (self.mip_widths[level].saturating_mul(4), self.mip_heights[level]);
+            }
+            return (self.mip_bytes_per_row[level], self.mip_heights[level]);
+        }"""
+)
+patch(
+    "windows/d3d9/src/texture.rs",
+    """        (
+            block_row_pitch(width, self.block_w, self.block_bytes, self.bytes_per_pixel),
+            height,
+        )""",
+    """        let pitch = if mtld3d_core::upload_pass::is_block_compressed_upload(
+            self.d3d_format,
+            self.metal_pixel_format,
+        ) {
+            width.saturating_mul(4)
+        } else {
+            block_row_pitch(width, self.block_w, self.block_bytes, self.bytes_per_pixel)
+        };
+        (pitch, height)"""
+)
+
+patch(
+    "windows/d3d9/src/texture.rs",
     """        || ti.flags.contains(TextureFlags::DEPTH_FORMAT)
         || ti.planar_storage_extent().is_some()
     {""",
