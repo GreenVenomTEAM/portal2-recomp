@@ -12,6 +12,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,53 @@
 #include "settings.h"
 
 int p2_main(int argc, char **argv);
+extern void d3d9metal_dump_breadcrumbs(void);
+
+// The native-host mtld3d build leaves process signal ownership to its host.
+// Here the host is this app, so keep a minimal diagnostic hook: write the
+// lock-free Metal breadcrumb ring to the already-open log, then chain the
+// signal to the disposition that was installed before us (normally Apple's
+// crash reporter). The Rust dump routine uses only atomics and raw write().
+static const int p2_crash_signals[] = {SIGABRT, SIGBUS, SIGILL, SIGSEGV};
+static struct sigaction p2_previous_crash_actions[4];
+static volatile sig_atomic_t p2_crash_dumping;
+
+static void p2_crash_breadcrumb_handler(int signo, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    if (p2_crash_dumping) _exit(128 + signo);
+    p2_crash_dumping = 1;
+    d3d9metal_dump_breadcrumbs();
+
+    size_t index = 0;
+    while (index < sizeof(p2_crash_signals) / sizeof(p2_crash_signals[0]) &&
+           p2_crash_signals[index] != signo) ++index;
+    if (index < sizeof(p2_crash_signals) / sizeof(p2_crash_signals[0]))
+        sigaction(signo, &p2_previous_crash_actions[index], NULL);
+
+    // The current signal is blocked while its handler runs. Unblock it and
+    // re-raise so the previous disposition still receives the original fault.
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, signo);
+    sigprocmask(SIG_UNBLOCK, &unblocked, NULL);
+    kill(getpid(), signo);
+    _exit(128 + signo);
+}
+
+static void p2_install_metal_crash_breadcrumbs(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    sigemptyset(&action.sa_mask);
+    action.sa_sigaction = p2_crash_breadcrumb_handler;
+    action.sa_flags = SA_SIGINFO;
+    for (size_t i = 0; i < sizeof(p2_crash_signals) / sizeof(p2_crash_signals[0]); ++i) {
+        if (sigaction(p2_crash_signals[i], &action, &p2_previous_crash_actions[i]) != 0)
+            fprintf(stderr, "[ios] unable to install crash breadcrumb handler for signal %d\n",
+                    p2_crash_signals[i]);
+    }
+    fprintf(stderr, "[ios] Metal crash breadcrumbs enabled (SIGABRT/SIGBUS/SIGILL/SIGSEGV)\n");
+}
 
 static char *arguments[256];
 static int count;
@@ -109,6 +157,9 @@ int main(int argc, char **argv) {
     // Rendu Metal (P2_RENDERER=d3d9, Réglages > Rendu) : vérifié avant que
     // src/main.c initialise libd3d9metal ; OpenGL sinon.
     rt_ios_metal_prepare();
+    const char *renderer = getenv("P2_RENDERER");
+    if (renderer && !strcmp(renderer, "d3d9"))
+        p2_install_metal_crash_breadcrumbs();
     char exe[PATH_MAX], bundle[PATH_MAX];
     uint32_t size = sizeof(exe);
     if (_NSGetExecutablePath(exe, &size)) return 2;
