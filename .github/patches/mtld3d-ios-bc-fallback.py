@@ -342,6 +342,115 @@ patch(
 )
 
 patch(
+    "windows/d3d9/src/device.rs",
+    """    vram_bytes_used: Arc<AtomicU64>,""",
+    """    vram_bytes_used: Arc<AtomicU64>,
+    /// Bytes of retired textures/surfaces still held by in-flight Metal work.
+    ///
+    /// Keep these charged until the submission that carries their destroy has
+    /// passed the GPU retirement fence; a level transition can otherwise
+    /// advertise their memory before Metal has actually released it.
+    pending_vram_refunds: Mutex<Vec<(u64, u64)>>,"""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """            vram_bytes_used: Arc::new(AtomicU64::new(0)),""",
+    """            vram_bytes_used: Arc::new(AtomicU64::new(0)),
+            pending_vram_refunds: Mutex::new(Vec::new()),"""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """    fn stamp_and_swap(&mut self, new_frame: FrameData, no_present: bool) -> (FrameData, u64) {
+        // Textures that moved to another device leave this encoder's cache""",
+    """    fn stamp_and_swap(&mut self, new_frame: FrameData, no_present: bool) -> (FrameData, u64) {
+        self.reclaim_vram_refunds();
+        // Textures that moved to another device leave this encoder's cache"""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """    /// Charge a standalone `D3DPOOL_DEFAULT` surface against the VRAM total.""",
+    """    /// Queue a VRAM refund behind the submission that carries the resource destroy.
+    ///
+    /// The API object can be released before Metal has retired the frame that
+    /// still references its texture. Keep the bytes charged until coherent_seq
+    /// proves that frame is finished.
+    fn retire_vram_bytes(&self, bytes: u64) {
+        if bytes != 0 {
+            self.pending_vram_refunds
+                .lock()
+                .expect("pending_vram_refunds mutex poisoned")
+                .push((self.current_seq, bytes));
+        }
+    }
+
+    /// Apply refunds whose destroy submissions have passed the GPU fence.
+    ///
+    /// A stale read only delays a refund, which is conservative for the
+    /// available-memory figure; it can never advertise memory early.
+    fn reclaim_vram_refunds(&self) {
+        let retired = self.coherent_seq.load(Ordering::Acquire);
+        let mut pending = self.pending_vram_refunds
+            .lock()
+            .expect("pending_vram_refunds mutex poisoned");
+        let mut refund = 0u64;
+        pending.retain(|(seq, bytes)| {
+            if *seq <= retired {
+                refund = refund.saturating_add(*bytes);
+                false
+            } else {
+                true
+            }
+        });
+        drop(pending);
+        if refund != 0 {
+            self.vram_bytes_used.fetch_sub(refund, Ordering::AcqRel);
+        }
+    }
+
+    /// Charge a standalone `D3DPOOL_DEFAULT` surface against the VRAM total."""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """            if tex.is_default_pool() {
+                self.vram_bytes_used
+                    .fetch_sub(tex.allocated_bytes(), Ordering::AcqRel);
+            }""",
+    """            if tex.is_default_pool() {
+                self.retire_vram_bytes(tex.allocated_bytes());
+            }"""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """        self.vram_bytes_used.fetch_sub(
+            mtld3d_core::format::standalone_surface_bytes(
+                width,
+                height,
+                d3d_format,
+                sample_count,
+                kind,
+                render_scale,
+            ),
+            Ordering::AcqRel,
+        );""",
+    """        self.retire_vram_bytes(mtld3d_core::format::standalone_surface_bytes(
+            width,
+            height,
+            d3d_format,
+            sample_count,
+            kind,
+            render_scale,
+        ));"""
+)
+patch(
+    "windows/d3d9/src/device.rs",
+    """    let dev = obj.inner();
+    let budget = match dev.config().vram_budget_cap_bytes {""",
+    """    let dev = obj.inner();
+    dev.reclaim_vram_refunds();
+    let budget = match dev.config().vram_budget_cap_bytes {"""
+)
+
+patch(
     "windows/d3d9/src/texture.rs",
     """        || ti.flags.contains(TextureFlags::DEPTH_FORMAT)
         || ti.planar_storage_extent().is_some()
