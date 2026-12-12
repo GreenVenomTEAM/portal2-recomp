@@ -49,14 +49,11 @@ static void p2_crash_breadcrumb_handler(int signo, siginfo_t *info, void *contex
     if (index < sizeof(p2_crash_signals) / sizeof(p2_crash_signals[0]))
         sigaction(signo, &p2_previous_crash_actions[index], NULL);
 
-    // The current signal is blocked while its handler runs. Unblock it and
-    // re-raise so the previous disposition still receives the original fault.
-    sigset_t unblocked;
-    sigemptyset(&unblocked);
-    sigaddset(&unblocked, signo);
-    sigprocmask(SIG_UNBLOCK, &unblocked, NULL);
-    kill(getpid(), signo);
-    _exit(128 + signo);
+    // Restore the previous action and return. For synchronous faults the
+    // CPU retries the faulting instruction, delivering the same signal and
+    // original machine context to the previous handler (e.g. Apple's reporter).
+    // abort() similarly re-raises SIGABRT after a returning handler.
+    return;
 }
 
 static void p2_install_metal_crash_breadcrumbs(void) {
