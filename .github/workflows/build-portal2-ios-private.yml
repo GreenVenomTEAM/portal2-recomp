@@ -296,6 +296,8 @@ jobs:
 
       - name: Build native Metal renderer for iOS
         shell: bash
+        env:
+          MTLD3D_CRUMB: "1"
         run: |
           set -euo pipefail
 
@@ -334,6 +336,7 @@ jobs:
         shell: bash
         env:
           DEPOT_ROOT: ${{ runner.temp }}/portal2-depot/root
+          MTLD3D_CRUMB: "1"
         run: |
           set -euo pipefail
           export P2_IOS_DEPS="$IOS_DEPS"
