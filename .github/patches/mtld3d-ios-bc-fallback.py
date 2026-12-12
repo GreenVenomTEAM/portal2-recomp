@@ -443,8 +443,8 @@ patch(
     """    /// Queue a VRAM refund behind the submission that carries the resource destroy.
     ///
     /// The API object can be released before Metal has retired the frame that
-    /// still references its texture. Keep the bytes charged until coherent_seq
-    /// proves that frame is finished.
+    /// still references its texture. Keep the bytes charged until both the draw
+    /// and upload command buffers have retired.
     fn retire_vram_bytes(&self, texture_id: Option<TextureId>, bytes: u64) {
         if bytes != 0 {
             // Sequence 0 means the destroy has not yet been stamped into a
@@ -461,7 +461,12 @@ patch(
     /// A stale read only delays a refund, which is conservative for the
     /// available-memory figure; it can never advertise memory early.
     fn reclaim_vram_refunds(&self) {
-        let retired = self.coherent_seq.load(Ordering::Acquire);
+        // Texture uploads use a separate command buffer that can outlive
+        // the draw command buffer. Resource retention uses the lower of both
+        // retirement counters; VRAM refunds must obey the same fence.
+        let retired = self.coherent_seq
+            .load(Ordering::Acquire)
+            .min(self.upload_coherent_seq.load(Ordering::Acquire));
         let mut pending = self.pending_vram_refunds
             .lock()
             .expect("pending_vram_refunds mutex poisoned");
