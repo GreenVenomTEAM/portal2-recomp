@@ -168,7 +168,7 @@ patch(
     "windows/core/src/upload_pass/tests.rs",
     """    upload_decode, upload_pass_decode,
 };""",
-    """    is_block_compressed_upload, upload_decode, upload_pass_decode,
+    """    is_block_compressed_upload, snapshot_block_pass_base, upload_decode, upload_pass_decode,
 };"""
 )
 with (root / "windows/core/src/upload_pass/tests.rs").open("a") as f:
@@ -288,6 +288,93 @@ patch(
 )
 
 patch(
+    "windows/core/src/upload_pass.rs",
+    """pub const fn snapshot_pass_base(
+    source_offset: u32,
+    origin: (u32, u32),
+    pitch: u32,
+    bytes_per_texel: u32,
+) -> u32 {
+    source_offset.wrapping_sub(
+        origin
+            .1
+            .wrapping_mul(pitch)
+            .wrapping_add(origin.0.wrapping_mul(bytes_per_texel)),
+    )
+}""",
+    """pub const fn snapshot_pass_base(
+    source_offset: u32,
+    origin: (u32, u32),
+    pitch: u32,
+    bytes_per_texel: u32,
+) -> u32 {
+    source_offset.wrapping_sub(
+        origin
+            .1
+            .wrapping_mul(pitch)
+            .wrapping_add(origin.0.wrapping_mul(bytes_per_texel)),
+    )
+}
+
+/// Snapshot base for a 4x4 block-compressed source (BC1/2/3).
+///
+/// The upload shader addresses the source by block coordinates, not texels:
+/// (texel.x >> 2) * block_bytes + (texel.y >> 2) * pitch.
+#[must_use]
+pub const fn snapshot_block_pass_base(
+    source_offset: u32,
+    origin: (u32, u32),
+    pitch: u32,
+    bytes_per_block: u32,
+) -> u32 {
+    source_offset.wrapping_sub(
+        (origin.1 >> 2)
+            .wrapping_mul(pitch)
+            .wrapping_add((origin.0 >> 2).wrapping_mul(bytes_per_block)),
+    )
+}"""
+)
+
+patch(
+    "unix/unix/src/encoder.rs",
+    """            let base = job.snapshot_offset().map_or(0, |offset| {
+                mtld3d_core::upload_pass::snapshot_pass_base(
+                    offset,
+                    (job.origin_x(), job.origin_y()),
+                    job.src_pitch(),
+                    decode.bytes_per_texel(),
+                )
+            });""",
+    """            let base = job.snapshot_offset().map_or(0, |offset| {
+                if decode.is_block_compressed() {
+                    mtld3d_core::upload_pass::snapshot_block_pass_base(
+                        offset,
+                        (job.origin_x(), job.origin_y()),
+                        job.src_pitch(),
+                        decode.bytes_per_texel(),
+                    )
+                } else {
+                    mtld3d_core::upload_pass::snapshot_pass_base(
+                        offset,
+                        (job.origin_x(), job.origin_y()),
+                        job.src_pitch(),
+                        decode.bytes_per_texel(),
+                    )
+                }
+            });"""
+)
+
+patch(
+    "windows/core/src/upload_pass/tests.rs",
+    """    upload_decode, upload_pass_decode,
+};""",
+    """    is_block_compressed_upload, snapshot_block_pass_base, upload_decode, upload_pass_decode,
+};"""
+)
+
+patch(
+    "unix/unix/src/encoder.rs",
+    """        if backing_length == 0 || job.bytes_per_pixel() != decode.bytes_per_texel() {patch(
     "unix/unix/src/encoder.rs",
     """        if backing_length == 0 || job.bytes_per_pixel() != decode.bytes_per_texel() {
             return false;
@@ -319,5 +406,22 @@ patch(
             && !self.locked[level]
             && !self.level_dc_open(level)"""
 )
+
+#[test]
+fn the_block_compressed_snapshot_base_uses_block_coordinates() {
+    // Snapshot begins at block (2, 3) in the original texture.
+    let (origin, pitch, block_bytes, offset) = ((8, 12), 64, 8, 24);
+    let base = snapshot_block_pass_base(offset, origin, pitch, block_bytes);
+    for y in origin.1..origin.1 + 8 {
+        for x in origin.0..origin.0 + 8 {
+            let block_x = (x >> 2) - (origin.0 >> 2);
+            let block_y = (y >> 2) - (origin.1 >> 2);
+            let address = base
+                .wrapping_add((y >> 2) * pitch)
+                .wrapping_add((x >> 2) * block_bytes);
+            assert_eq!(address, offset + block_y * pitch + block_x * block_bytes);
+        }
+    }
+}
 
 print("Applied iOS BC1/BC2/BC3 Metal upload fallback.")
