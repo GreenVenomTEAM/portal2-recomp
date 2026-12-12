@@ -127,33 +127,6 @@ patch(
 )
 patch(
     "windows/core/src/upload_pass.rs",
-    """pub const fn is_expansion(decode: UploadDecode) -> bool {
-    matches!(
-        decode,
-        UploadDecode::R5G6B5
-            | UploadDecode::A1R5G5B5
-            | UploadDecode::A4R4G4B4
-            | UploadDecode::X1R5G5B5
-            | UploadDecode::R8G8B8
-    )
-}""",
-    """pub const fn is_expansion(decode: UploadDecode) -> bool {
-    matches!(
-        decode,
-        UploadDecode::R5G6B5
-            | UploadDecode::A1R5G5B5
-            | UploadDecode::A4R4G4B4
-            | UploadDecode::X1R5G5B5
-            | UploadDecode::R8G8B8
-            | UploadDecode::Bc1
-            | UploadDecode::Bc2
-            | UploadDecode::Bc3
-    )
-}"""
-)
-
-patch(
-    "windows/core/src/upload_pass.rs",
     """pub const fn is_expanded_upload(src_d3d_format: u32, gpu_format: PixelFormat) -> bool {
     match upload_decode(src_d3d_format, gpu_format) {
         Some(decode) => is_expansion(decode),
