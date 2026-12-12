@@ -343,6 +343,66 @@ patch(
 
 patch(
     "windows/d3d9/src/device.rs",
+    """        let this_seq = self.current_seq;
+        self.current_seq = self.current_seq.saturating_add(1);""",
+    """        let this_seq = self.current_seq;
+        {
+            let mut pending = self.pending_vram_refunds
+                .lock()
+                .expect("pending_vram_refunds mutex poisoned");
+            for (seq, _, _) in pending.iter_mut() {
+                if *seq == 0 {
+                    *seq = this_seq;
+                }
+            }
+        }
+        self.current_seq = self.current_seq.saturating_add(1);"""
+)
+
+patch(
+    "windows/d3d9/src/device.rs",
+    """    pub fn cancel_departed_texture(&self, id: TextureId) {
+        self.departed_textures.cancel(id);
+    }""",
+    """    pub fn cancel_departed_texture(&self, id: TextureId) {
+        if self.departed_textures.cancel(id) {
+            self.pending_vram_refunds
+                .lock()
+                .expect("pending_vram_refunds mutex poisoned")
+                .retain(|(_, _, texture_id)| *texture_id != Some(id));
+        }
+    }"""
+)
+
+patch(
+    "windows/core/src/departed_textures.rs",
+    """    pub fn cancel(&self, id: TextureId) {
+        if !self.pending.load(Ordering::Acquire) {
+            return;
+        }
+        let mut ids = self.ids.lock().expect("departed textures mutex poisoned");
+        ids.retain(|&filed| filed != id);
+        if ids.is_empty() {
+            self.pending.store(false, Ordering::Release);
+        }
+    }""",
+    """    pub fn cancel(&self, id: TextureId) -> bool {
+        if !self.pending.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut ids = self.ids.lock().expect("departed textures mutex poisoned");
+        let old_len = ids.len();
+        ids.retain(|&filed| filed != id);
+        let removed = ids.len() != old_len;
+        if ids.is_empty() {
+            self.pending.store(false, Ordering::Release);
+        }
+        removed
+    }"""
+)
+
+patch(
+    "windows/d3d9/src/device.rs",
     """    vram_bytes_used: Arc<AtomicU64>,""",
     """    vram_bytes_used: Arc<AtomicU64>,
     /// Bytes of retired textures/surfaces still held by in-flight Metal work.
@@ -350,7 +410,7 @@ patch(
     /// Keep these charged until the submission that carries their destroy has
     /// passed the GPU retirement fence; a level transition can otherwise
     /// advertise their memory before Metal has actually released it.
-    pending_vram_refunds: Mutex<Vec<(u64, u64)>>,"""
+    pending_vram_refunds: Mutex<Vec<(u64, u64, Option<TextureId>)>>,"""
 )
 patch(
     "windows/d3d9/src/device.rs",
@@ -374,12 +434,14 @@ patch(
     /// The API object can be released before Metal has retired the frame that
     /// still references its texture. Keep the bytes charged until coherent_seq
     /// proves that frame is finished.
-    fn retire_vram_bytes(&self, bytes: u64) {
+    fn retire_vram_bytes(&self, texture_id: Option<TextureId>, bytes: u64) {
         if bytes != 0 {
+            // Sequence 0 means the destroy has not yet been stamped into a
+            // frame. This avoids reading current_seq across device migration.
             self.pending_vram_refunds
                 .lock()
                 .expect("pending_vram_refunds mutex poisoned")
-                .push((self.current_seq, bytes));
+                .push((0, bytes, texture_id));
         }
     }
 
@@ -393,8 +455,8 @@ patch(
             .lock()
             .expect("pending_vram_refunds mutex poisoned");
         let mut refund = 0u64;
-        pending.retain(|(seq, bytes)| {
-            if *seq <= retired {
+        pending.retain(|(seq, bytes, _texture_id)| {
+            if *seq != 0 && *seq <= retired {
                 refund = refund.saturating_add(*bytes);
                 false
             } else {
@@ -416,7 +478,7 @@ patch(
                     .fetch_sub(tex.allocated_bytes(), Ordering::AcqRel);
             }""",
     """            if tex.is_default_pool() {
-                self.retire_vram_bytes(tex.allocated_bytes());
+                self.retire_vram_bytes(Some(tex.texture_id()), tex.allocated_bytes());
             }"""
 )
 patch(
@@ -432,7 +494,7 @@ patch(
             ),
             Ordering::AcqRel,
         );""",
-    """        self.retire_vram_bytes(mtld3d_core::format::standalone_surface_bytes(
+    """        self.retire_vram_bytes(None, mtld3d_core::format::standalone_surface_bytes(
             width,
             height,
             d3d_format,
