@@ -72,7 +72,7 @@ static void p2_enable_metal_memory_breakdown(void) {
             free(joined);
         }
     }
-    fprintf(stderr, "[ios] Metal per-renderer memory breakdown enabled\\n");
+    fprintf(stderr, "[ios] Metal per-renderer memory breakdown enabled\n");
 }
 
 static void p2_install_metal_crash_breadcrumbs(void) {
