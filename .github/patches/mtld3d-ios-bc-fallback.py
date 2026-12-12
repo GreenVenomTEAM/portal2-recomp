@@ -168,7 +168,7 @@ patch(
     "windows/core/src/upload_pass/tests.rs",
     """    upload_decode, upload_pass_decode,
 };""",
-    """    is_block_compressed_upload, snapshot_block_pass_base, upload_decode, upload_pass_decode,
+    """    is_block_compressed_upload, upload_decode, upload_pass_decode,
 };"""
 )
 with (root / "windows/core/src/upload_pass/tests.rs").open("a") as f:
@@ -365,16 +365,6 @@ patch(
 )
 
 patch(
-    "windows/core/src/upload_pass/tests.rs",
-    """    upload_decode, upload_pass_decode,
-};""",
-    """    is_block_compressed_upload, snapshot_block_pass_base, upload_decode, upload_pass_decode,
-};"""
-)
-
-patch(
-    "unix/unix/src/encoder.rs",
-    """        if backing_length == 0 || job.bytes_per_pixel() != decode.bytes_per_texel() {patch(
     "unix/unix/src/encoder.rs",
     """        if backing_length == 0 || job.bytes_per_pixel() != decode.bytes_per_texel() {
             return false;
