@@ -34,7 +34,29 @@ void rt_ios_request_frame_rate(void);  // gl_ios.m
 
 int rt_renderer_request(const char *value);   // runtime/d3d9.c
 _Atomic int rt_ios_metal_active;   // une image présentée par Direct3D 9 (compteur : « METAL »)
-static void presented(void) { ++rt_ios_frames; rt_ios_metal_active = 1; }
+static id<MTLDevice> rt_ios_metal_device;
+static void presented(void) {
+    unsigned long frame = ++rt_ios_frames;
+    rt_ios_metal_active = 1;
+    // Sample Metal's live allocation periodically; never log every frame.
+    if (rt_ios_metal_device && frame % 300 == 0) {
+        unsigned long long used = (unsigned long long)rt_ios_metal_device.currentAllocatedSize;
+        unsigned long long budget = (unsigned long long)rt_ios_metal_device.recommendedMaxWorkingSetSize;
+        fprintf(stderr, "[ios] Metal memory: %.1f / %.1f MiB allocated (%.0f%% of recommended working set)\\n",
+                (double)used / (1024.0 * 1024.0),
+                (double)budget / (1024.0 * 1024.0),
+                budget ? (double)used * 100.0 / (double)budget : 0.0);
+    }
+}
+static void metal_memory_warning(NSNotification *notification) {
+    (void)notification;
+    if (rt_ios_metal_device) {
+        fprintf(stderr, "[ios] Metal memory warning: %.1f MiB allocated\\n",
+                (double)rt_ios_metal_device.currentAllocatedSize / (1024.0 * 1024.0));
+    } else {
+        fprintf(stderr, "[ios] Metal memory warning received\\n");
+    }
+}
 // libd3d9metal.a n'est liée dans l'exécutable qu'avec tools/build_ios.py
 // --d3d9metal, qui définit alors RT_D3D9METAL_STATIC pour ce fichier (et pour
 // runtime/d3d9.c). Sans elle, annoncer Metal ferait retomber src/main.c sur
@@ -48,6 +70,7 @@ static int d3d9metal_linked(void) { return 0; }
 int rt_ios_metal_usable(char *why, size_t size) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) { snprintf(why, size, "no Metal device"); return 0; }
+    rt_ios_metal_device = device;
     // The iOS mtld3d build decodes BC1/BC2/BC3 blocks in its Metal upload
     // pass when the GPU has no native BC texture support (e.g. Apple A16).
     const char *bc_mode = device.supportsBCTextureCompression
@@ -97,6 +120,12 @@ int rt_ios_metal_prepare(void) {
     }
     setenv("P2_RENDERER", "d3d9", 1);
     fprintf(stderr, "[ios] renderer: Metal (%s)\n", why);
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification *note) {
+        metal_memory_warning(note);
+    }];
     const char *home = getenv("HOME");
     if (!getenv("P2_D3D9_CACHE") && home) {
         char cache[1024];
