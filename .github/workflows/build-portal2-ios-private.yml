@@ -318,6 +318,7 @@ jobs:
           git clone --filter=blob:none https://github.com/kanapitsas/mtld3d.git "$MTLD3D_SRC"
           git -C "$MTLD3D_SRC" checkout --detach "$MTLD3D_FORK_REV"
           python3 .github/patches/mtld3d-ios-bc-fallback.py "$MTLD3D_SRC"
+          python3 .github/patches/mtld3d-ios-crash-breadcrumbs.py "$MTLD3D_SRC"
 
           mkdir -p "$METAL_TARGET"
           echo "Building pinned mtld3d fork for aarch64-apple-ios..."
