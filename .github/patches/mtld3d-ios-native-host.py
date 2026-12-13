@@ -559,6 +559,17 @@ if "pub const INSTALLS_CRASH_HANDLER: bool = false;" not in host_layer:
         marker + "\n\npub const INSTALLS_CRASH_HANDLER: bool = false;",
         1,
     )
+patch(
+    "unix/unix/src/metal/host_layer.rs",
+    """pub fn attach_metal_layer(
+    device_handle: MetalHandle<MTLDeviceKind>,
+    request: LayerAttachRequest,
+) -> Option<(""",
+    """pub fn attach_metal_layer(
+    device_handle: MetalHandle<MTLDeviceKind>,
+    request: &LayerAttachRequest,
+) -> Option<("""
+)
 old_request = """    let LayerAttachRequest {
         hwnd,
         width,
@@ -569,20 +580,18 @@ old_request = """    let LayerAttachRequest {
         backing_scale_sink_ptr,
         software_cursor,
     } = request;"""
-new_request = """    let LayerAttachRequest {
-        hwnd,
-        width,
-        height,
-        pacing,
-        clock_micro_hz,
-        hdr_enable,
-        color_space,
-        backing_scale_sink_ptr,
-        cursor_kick_sink_ptr,
-        client_surface_request_sink_ptr,
-        screen_sizes_sink_ptr,
-        software_cursor,
-    } = request;"""
+new_request = """    let hwnd = request.hwnd;
+    let width = request.width;
+    let height = request.height;
+    let pacing = request.pacing.clone();
+    let clock_micro_hz = request.clock_micro_hz;
+    let hdr_enable = request.hdr_enable;
+    let color_space = request.color_space.clone();
+    let backing_scale_sink_ptr = request.backing_scale_sink_ptr;
+    let cursor_kick_sink_ptr = request.cursor_kick_sink_ptr;
+    let client_surface_request_sink_ptr = request.client_surface_request_sink_ptr;
+    let screen_sizes_sink_ptr = request.screen_sizes_sink_ptr;
+    let software_cursor = request.software_cursor.clone();"""
 if new_request not in host_layer:
     if old_request not in host_layer:
         raise SystemExit("host_layer.rs: LayerAttachRequest destructure not found")
