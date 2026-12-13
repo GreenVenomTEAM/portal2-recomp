@@ -182,7 +182,7 @@ patch(
     """pub const fn is_expanded_upload(src_d3d_format: u32, gpu_format: PixelFormat) -> bool {
     matches!(
         upload_decode(src_d3d_format, gpu_format),
-        Some(UploadDecode::R8G8B8)
+        Some(UploadDecode::R8G8B8 | UploadDecode::Bc1 | UploadDecode::Bc2 | UploadDecode::Bc3)
     )
 }
 
@@ -226,7 +226,7 @@ fn dxt_formats_decode_to_bgra8_on_the_upload_pass() {
         assert!(is_expansion(expected));
         assert!(expected.is_block_compressed());
         assert!(is_block_compressed_upload(format, PixelFormat::Bgra8Unorm));
-        assert!(!is_expanded_upload(format, PixelFormat::Bgra8Unorm));
+        assert!(is_expanded_upload(format, PixelFormat::Bgra8Unorm));
         assert!(needs_render_target(format, PixelFormat::Bgra8Unorm, 512, 1, 16));
         assert_eq!(
             upload_pass_decode(format, PixelFormat::Bgra8Unorm, 1024, 16),
@@ -337,6 +337,31 @@ patch(
         {
             return false;
         }"""
+)
+
+patch(
+    "unix/unix/src/encoder.rs",
+    """            let base = job.snapshot_offset().map_or(0, |offset| {
+                mtld3d_core::upload_pass::snapshot_pass_base(
+                    offset,
+                    (job.origin_x(), job.origin_y()),
+                    job.src_pitch(),
+                    decode.bytes_per_texel(),
+                )
+            });""",
+    """            let base = job.snapshot_offset().map_or(0, |offset| {
+                let origin = if decode.is_block_compressed() {
+                    (job.origin_x() / 4, job.origin_y() / 4)
+                } else {
+                    (job.origin_x(), job.origin_y())
+                };
+                mtld3d_core::upload_pass::snapshot_pass_base(
+                    offset,
+                    origin,
+                    job.src_pitch(),
+                    decode.bytes_per_texel(),
+                )
+            });"""
 )
 
 patch(
