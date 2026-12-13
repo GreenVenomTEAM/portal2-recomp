@@ -25,8 +25,10 @@
 #include "rt.h"
 
 static uint32_t engine_vgui;      // objet IEngineVGui invité (0 : pas encore)
+static uint32_t engine_client;    // VEngineClient015 : nom de la carte courante
 static int ui_visible = 1;        // menus au démarrage
-static uint64_t next_query, next_lookup;
+static uint64_t next_query, next_lookup, next_level_query;
+static char last_level[128];
 
 void rt_input_nudge_mouse(void);   // runtime/sdl_input.c
 int rt_ios_game_ui_visible(void) { return ui_visible; }
@@ -88,6 +90,41 @@ static uint32_t find_convar(CPU *c, const char *name) {
 static const char *convar_string(uint32_t convar) {
     uint32_t text = R32(R32(convar + 28) + 36);
     return plausible(text) ? GPTR(text) : "";
+}
+
+// ---- Diagnostic viewmodel après chaque changement de carte ----------------
+// Portal 2 Linux expose VEngineClient015::GetLevelName à l'entrée 52.
+// Lecture seule : on journalise les variables qui peuvent masquer le modèle,
+// sans modifier le rendu ni la configuration du joueur.
+static void poll_level_diagnostics(CPU *c, uint64_t now) {
+    if (now < next_level_query) return;
+    next_level_query = now + 1000;
+    if (!engine_client) {
+        const GuestModule *engine = rt_find_module("engine.so");
+        uint32_t create = engine ? rt_module_symbol(engine, "CreateInterface") : 0;
+        uint32_t name = create ? guest_text("VEngineClient015") : 0;
+        if (!name) return;
+        uint32_t args[2] = {name, 0};
+        engine_client = rt_invoke(c, create, args, 2);
+        rt_free(name);
+        if (!engine_client) return;
+        fprintf(stderr, "[ios] viewmodel diagnostic: VEngineClient015 ready\\n");
+    }
+    uint32_t method = R32(R32(engine_client) + 52 * 4); // GetLevelName, Portal 2 Linux ABI
+    uint32_t level = rt_invoke(c, method, &engine_client, 1);
+    if (!plausible(level)) return;
+    uint32_t length = rt_string_length(c, level);
+    if (!length || length >= sizeof(last_level)) return;
+    char current[sizeof(last_level)];
+    memcpy(current, GPTR(level), length);
+    current[length] = 0;
+    if (!strcmp(current, last_level)) return;
+    snprintf(last_level, sizeof(last_level), "%s", current);
+    uint32_t draw = find_convar(c, "r_drawviewmodel");
+    uint32_t fov = find_convar(c, "viewmodel_fov");
+    fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\\n",
+            current, draw ? convar_string(draw) : "<missing>",
+            fov ? convar_string(fov) : "<missing>");
 }
 static int set_convar(CPU *c, uint32_t convar, const char *value) {
     uint32_t text = guest_text(value);
@@ -202,6 +239,7 @@ void rt_ios_game_state_poll(void) {
     next_query = now + 100;
     CPU *c = rt_foreign_thread_attach();   // thread invité courant : son CPU
     if (!c) return;
+    poll_level_diagnostics(c, now);
     if (!engine_vgui) {
         if (now < next_lookup) return;
         next_lookup = now + 1000;   // engine.so pas encore initialisé : réessayer
