@@ -89,6 +89,33 @@ snmalloc-rs = { workspace = true }
 write("unix/unix/Cargo.toml", unix_manifest)
 
 patch(
+    "unix/unix/src/lib.rs",
+    """#[global_allocator]
+static ALLOCATOR: snmalloc_rs::SnMalloc = snmalloc_rs::SnMalloc;""",
+    """#[cfg(not(target_os = "ios"))]
+#[global_allocator]
+static ALLOCATOR: snmalloc_rs::SnMalloc = snmalloc_rs::SnMalloc;"""
+)
+
+patch(
+    "windows/d3d9/src/device/mem_watch.rs",
+    """    let stats = snmalloc_rs::SnMalloc::memory_stats();
+    HeapFigures {
+        committed: stats.current_memory_usage as u64,
+        committed_peak: stats.peak_memory_usage as u64,""",
+    """    #[cfg(not(target_os = "ios"))]
+    let (committed, committed_peak) = {
+        let stats = snmalloc_rs::SnMalloc::memory_stats();
+        (stats.current_memory_usage as u64, stats.peak_memory_usage as u64)
+    };
+    #[cfg(target_os = "ios")]
+    let (committed, committed_peak) = (0, 0);
+    HeapFigures {
+        committed,
+        committed_peak,"""
+)
+
+patch(
     "unix/unix/build.rs",
     """    let target = std::env::var("TARGET").unwrap();
     if !target.contains("apple") || native_d3d {
