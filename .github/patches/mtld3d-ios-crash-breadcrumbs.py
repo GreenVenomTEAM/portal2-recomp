@@ -30,7 +30,7 @@ else:
 
 host = root / "windows/d3d9/src/host.rs"
 host_text = host.read_text()
-host_marker = "pub fn attach() {\n"
+host_marker = "pub fn attach() -> bool {\n"
 host_init = "    mtld3d_shared::crumb::init();\n"
 if "mtld3d_shared::crumb::init();" not in host_text:
     if host_marker not in host_text:

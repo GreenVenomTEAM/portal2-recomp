@@ -189,19 +189,72 @@ static void *host_metal_layer(void *user, void *hwnd, uint32_t *width, uint32_t 
 // verrou pendant que celui-ci attend la porte.
 static void *host_alloc_app(void *user, size_t size, size_t align) {
     (void)user;
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    if (!size || size > UINT32_MAX - page || align > page || (align & (align - 1))) {
-        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu) refused (max alignment %zu)\n", size, align, page);
+    long page_value = sysconf(_SC_PAGESIZE);
+    if (!size || !align || (align & (align - 1)) || align > UINT32_MAX ||
+        page_value <= 0) {
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu) refused (invalid size/alignment)\n", size, align);
         return NULL;
     }
+
+    size_t page = (size_t)page_value;
+    if (page < 4096 || (page & (page - 1)) || size > UINT32_MAX - 4095u) {
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu) refused (unsupported host page)\n", size, align);
+        return NULL;
+    }
+
+    // rt_mmap tracks guest pages in 4 KiB units, while the host mapping is
+    // rounded to the real iOS page size (normally 16 KiB).
+    size_t size_rounded = (size + 4095u) & ~(size_t)4095u;
+    size_t effective_align = align < page ? page : align;
+    size_t reserve_size = size_rounded + effective_align - page;
+    if (reserve_size > UINT32_MAX ||
+        reserve_size > (size_t)(RT_VM_END - RT_VM_BEGIN)) {
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu) refused (reservation too large)\n", size, align);
+        return NULL;
+    }
+
     rt_guest_enter_no_yield();
-    uint32_t address = rt_mmap(NULL, 0, (uint32_t)size, 3 /* PROT_READ|PROT_WRITE */, 0x22 /* MAP_PRIVATE|MAP_ANON */, -1, 0);
-    rt_guest_leave();
-    if (address == UINT32_MAX) {
-        fprintf(stderr, "d3d9: alloc_app(%zu): guest address space exhausted\n", size);
+    uint32_t base = rt_mmap(NULL, 0, (uint32_t)reserve_size,
+        3 /* PROT_READ|PROT_WRITE */, 0x22 /* MAP_PRIVATE|MAP_ANON */, -1, 0);
+    if (base == UINT32_MAX) {
+        rt_guest_leave();
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu): guest address space exhausted\n", size, align);
         return NULL;
     }
-    return GPTR(address);
+
+    uintptr_t raw = (uintptr_t)GPTR(base);
+    uintptr_t mask = (uintptr_t)effective_align - 1;
+    uintptr_t aligned = (raw + mask) & ~mask;
+    size_t prefix = (size_t)(aligned - raw);
+    if (prefix > effective_align - page || prefix + size_rounded > reserve_size) {
+        (void)rt_munmap(base, (uint32_t)reserve_size);
+        rt_guest_leave();
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu): alignment calculation failed\n", size, align);
+        return NULL;
+    }
+
+    uint32_t prefix32 = (uint32_t)prefix;
+    uint32_t middle32 = (uint32_t)size_rounded;
+    uint32_t suffix32 = (uint32_t)(reserve_size - prefix - size_rounded);
+
+    // Keep only the aligned middle mapping. rt_munmap tracks 4 KiB guest pages
+    // and preserves host pages shared with the retained middle allocation.
+    if (prefix32 && rt_munmap(base, prefix32)) {
+        (void)rt_munmap(base, (uint32_t)reserve_size);
+        rt_guest_leave();
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu): prefix trim failed\n", size, align);
+        return NULL;
+    }
+    if (suffix32 && rt_munmap(base + prefix32 + middle32, suffix32)) {
+        (void)rt_munmap(base + prefix32, middle32 + suffix32);
+        rt_guest_leave();
+        fprintf(stderr, "d3d9: alloc_app(%zu, align %zu): suffix trim failed\n", size, align);
+        return NULL;
+    }
+
+    uint32_t aligned_address = base + prefix32;
+    rt_guest_leave();
+    return GPTR(aligned_address);
 }
 static void host_free_app(void *user, void *ptr, size_t size) {
     (void)user;

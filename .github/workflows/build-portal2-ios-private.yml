@@ -21,6 +21,8 @@ jobs:
     env:
       PRIVATE_REPO: GreenVenomTEAM/-
       IOS_DEPS: ${{ github.workspace }}/work/ios-deps
+      MTLD3D_UPSTREAM_REV: c6351232ec5de61360e4a7bcc25f2527324932df
+      MTLD3D_IOS_GLUE_REV: 101f37d3d45c760e95e20176f758b9d309c23885
     steps:
       - name: Check out SourceRecomp
         uses: actions/checkout@v4
@@ -199,8 +201,7 @@ jobs:
           set -euo pipefail
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-          MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"
-          DEPS_SHA="$( { printf '%s\n' "$MTLD3D_FORK_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch .github/patches/mtld3d-ios-*.py; } | shasum -a 256 | awk '{print $1}' )"
+          DEPS_SHA="$( { printf '%s\n' "$MTLD3D_UPSTREAM_REV" "$MTLD3D_IOS_GLUE_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch .github/patches/mtld3d-ios-*.py; } | shasum -a 256 | awk '{print $1}' )"
           EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION|deps-$DEPS_SHA"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
@@ -305,8 +306,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Match setup.sh: build the pinned native-host fork for arm64 iOS.
-          MTLD3D_FORK_REV="101f37d3d45c760e95e20176f758b9d309c23885"
+          # Rebuild the iOS host layer against the current upstream D3D9/Metal core.
           MTLD3D_SRC="$RUNNER_TEMP/mtld3d-native"
           METAL_TARGET="$GITHUB_WORKSPACE/work/mtld3d-native-target"
           METAL_LIB="$METAL_TARGET/aarch64-apple-ios/production/libd3d9metal.a"
@@ -319,9 +319,14 @@ jobs:
           rustup default stable
           rustup target add aarch64-apple-ios
 
-          git clone --filter=blob:none https://github.com/kanapitsas/mtld3d.git "$MTLD3D_SRC"
-          git -C "$MTLD3D_SRC" checkout --detach "$MTLD3D_FORK_REV"
-          python3 .github/patches/mtld3d-ios-bc-fallback.py "$MTLD3D_SRC"
+          git clone --filter=blob:none https://github.com/athei/mtld3d.git "$MTLD3D_SRC"
+          git -C "$MTLD3D_SRC" checkout --detach "$MTLD3D_UPSTREAM_REV"
+          git -C "$MTLD3D_SRC" fetch --depth 1 https://github.com/kanapitsas/mtld3d.git "$MTLD3D_IOS_GLUE_REV"
+          GLUE_REF="$(git -C "$MTLD3D_SRC" rev-parse FETCH_HEAD)"
+          echo "Using upstream mtld3d revision: $MTLD3D_UPSTREAM_REV"
+          echo "Using iOS host glue revision: $MTLD3D_IOS_GLUE_REV"
+          python3 -m py_compile .github/patches/mtld3d-ios-native-host.py
+          python3 .github/patches/mtld3d-ios-native-host.py "$MTLD3D_SRC" "$GLUE_REF"
           python3 .github/patches/mtld3d-ios-crash-breadcrumbs.py "$MTLD3D_SRC"
           python3 .github/patches/mtld3d-ios-memwatch-cadence.py "$MTLD3D_SRC"
 

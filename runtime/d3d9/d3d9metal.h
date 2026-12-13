@@ -59,8 +59,9 @@ typedef struct D3D9MetalHost {
     // plus drawable size in pixels (the size the game renders at).
     void *(*metal_layer)(void *user, void *hwnd, uint32_t *width, uint32_t *height);
     // Memory the app may dereference (Lock results): guest-addressable.
-    // Page-aligned (16 KiB on Apple silicon) and zeroed; align may not
-    // exceed the page size. NULL on failure.
+    // Zeroed and aligned to the requested power-of-two alignment. The iOS
+    // LockHeap may request 16 MiB alignment or more; those reserve blocks
+    // remain mapped for process lifetime and are not passed to free_app.
     void *(*alloc_app)(void *user, size_t size, size_t align);
     void (*free_app)(void *user, void *ptr, size_t size);
     // Around host waits (nextDrawable, GPU sync, readback): release and
