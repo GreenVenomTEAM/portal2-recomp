@@ -836,4 +836,97 @@ if new_exports not in lib_rs:
     lib_rs = lib_rs.replace(old_exports, new_exports, 1)
     write("unix/unix/src/lib.rs", lib_rs)
 
+
+# Keep AppKit-only attachment helpers out of the iOS target.
+patch(
+    "unix/unix/src/metal/macdrv/attachment.rs",
+    "pub mod clock_ring;",
+    '#[path = "attachment/clock_ring.rs"]\npub mod clock_ring;',
+)
+attachment_rs = read("unix/unix/src/metal/macdrv/attachment.rs")
+attachment_rs = attachment_rs.replace(
+    "pub fn retain_view(\n",
+    "#[cfg(target_os = \"macos\")]\npub fn retain_view(\n",
+    1,
+)
+write("unix/unix/src/metal/macdrv/attachment.rs", attachment_rs)
+
+# Main Thread Checker and proc_pid_rusage are macOS diagnostics, not iOS APIs.
+checker = read("unix/unix/src/main_thread_checker.rs")
+if '#[cfg(target_os = "ios")]\npub fn load() {}' not in checker:
+    checker = checker.replace(
+        "pub fn load() {",
+        '#[cfg(target_os = "macos")]\npub fn load() {',
+        1,
+    )
+    checker += '\n#[cfg(target_os = "ios")]\npub fn load() {}\n'
+    write("unix/unix/src/main_thread_checker.rs", checker)
+
+handlers = read("unix/unix/src/handlers.rs")
+old_attach = "    if let Some((view, layer, caps)) = metal::attach_metal_layer(params.device_handle, &request) {"
+new_attach = """    #[cfg(all(feature = "native-host", target_os = "ios"))]
+    let attached = metal::attach_metal_layer(params.device_handle, request);
+    #[cfg(not(all(feature = "native-host", target_os = "ios")))]
+    let attached = metal::attach_metal_layer(params.device_handle, &request);
+    if let Some((view, layer, caps)) = attached {"""
+if new_attach not in handlers:
+    if old_attach not in handlers:
+        raise SystemExit("handlers.rs: attach call anchor not found")
+    handlers = handlers.replace(old_attach, new_attach, 1)
+
+old_footprint = """pub fn process_footprint() -> u64 {
+    // SAFETY: rusage_info_v2 is plain data initialized before the kernel fills it."""
+new_footprint = """#[cfg(target_os = "macos")]
+pub fn process_footprint() -> u64 {
+    // SAFETY: rusage_info_v2 is plain data initialized before the kernel fills it."""
+if old_footprint in handlers:
+    handlers = handlers.replace(old_footprint, new_footprint, 1)
+    end = """    if rc == 0 { info.ri_phys_footprint } else { 0 }
+}"""
+    handlers = handlers.replace(end, end + '\n\n#[cfg(target_os = "ios")]\npub fn process_footprint() -> u64 { 0 }', 1)
+write("unix/unix/src/handlers.rs", handlers)
+
+encoder = read("unix/unix/src/encoder.rs")
+old_heap = """            unix_heap: u64::try_from(snmalloc_rs::SnMalloc::memory_stats().current_memory_usage)
+                .unwrap_or(u64::MAX),"""
+new_heap = """            unix_heap: {
+                #[cfg(not(target_os = "ios"))]
+                { u64::try_from(snmalloc_rs::SnMalloc::memory_stats().current_memory_usage).unwrap_or(u64::MAX) }
+                #[cfg(target_os = "ios")]
+                { 0 }
+            },"""
+if new_heap not in encoder:
+    if old_heap not in encoder:
+        raise SystemExit("encoder.rs: snmalloc memory gauge anchor not found")
+    encoder = encoder.replace(old_heap, new_heap, 1)
+    write("unix/unix/src/encoder.rs", encoder)
+
+# The native host path uses the by-value request introduced in v0.19.
+host_layer = read("unix/unix/src/metal/host_layer.rs")
+host_layer = host_layer.replace(
+    "    sync_drawable_size(layer);",
+    "    sync_drawable_size(layer, &ScreenPixels::UNKNOWN, None);",
+    1,
+)
+old_sync = """pub fn set_display_sync_enabled(
+    layer_handle: MetalHandle<CAMetalLayerKind>,
+    pacing: &PresentPacing,
+) {"""
+new_sync = """pub fn set_display_sync_enabled(
+    layer_handle: MetalHandle<CAMetalLayerKind>,
+    pacing: &PresentPacing,
+    clock_micro_hz: u32,
+) {"""
+if new_sync not in host_layer:
+    if old_sync not in host_layer:
+        raise SystemExit("host_layer.rs: display sync signature anchor not found")
+    host_layer = host_layer.replace(old_sync, new_sync, 1)
+    host_layer = host_layer.replace(
+        "    att.set_pacing_bits(pack_pacing(pacing));",
+        "    att.set_pacing_bits(pack_pacing(pacing));\n    att.set_clock_rate(clock_micro_hz);",
+        1,
+    )
+write("unix/unix/src/metal/host_layer.rs", host_layer)
+
+
 print("Applied upstream mtld3d iOS native-host integration.")
