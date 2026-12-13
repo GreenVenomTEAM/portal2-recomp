@@ -453,8 +453,60 @@ jobs:
             exit 1
           fi
 
+      - name: Upload unsigned IPA to private storage
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="portal2-ios-build-${{ github.run_id }}"
+          TITLE="Portal 2 iOS unsigned IPA (${{ github.run_id }})"
+          NOTES="Unsigned iOS app bundle for personal installation/signing through SideStore. Does not include Portal 2 game data; copy the user's own game data into the app's Documents folder after installation."
+
+          ensure_draft_release() {
+            for attempt in 1 2 3 4 5 6; do
+              if gh release view "$TAG" --repo "$PRIVATE_REPO" >/dev/null 2>&1; then
+                return 0
+              fi
+              if gh release create "$TAG" --draft --repo "$PRIVATE_REPO" \
+                  --title "$TITLE" --notes "$NOTES" --target main; then
+                return 0
+              fi
+              echo "::warning::Could not create/find IPA release (attempt $attempt/6)."
+              sleep $((attempt * 10))
+            done
+            gh release view "$TAG" --repo "$PRIVATE_REPO" >/dev/null
+          }
+
+          ensure_draft_release
+          UPLOADED=0
+          for attempt in 1 2 3 4 5 6; do
+            if gh release upload "$TAG" "$RUNNER_TEMP/Portal2-unsigned.ipa#Portal2-unsigned.ipa" \
+                --repo "$PRIVATE_REPO" --clobber; then
+              UPLOADED=1
+              break
+            fi
+            echo "::warning::IPA upload failed (attempt $attempt/6); retrying."
+            sleep $((attempt * 15))
+          done
+          test "$UPLOADED" -eq 1
+
+          RELEASE_ID="$(gh release view "$TAG" --repo "$PRIVATE_REPO" --json databaseId --jq .databaseId)"
+          PUBLISHED=0
+          for attempt in 1 2 3 4 5 6; do
+            if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$RELEASE_ID" -f draft=false; then
+              PUBLISHED=1
+              break
+            fi
+            echo "::warning::Could not publish IPA release (attempt $attempt/6)."
+            sleep $((attempt * 10))
+          done
+          test "$PUBLISHED" -eq 1
+          echo "Unsigned IPA uploaded and published before cache saving."
+
       - name: Save updated private compilation cache
         if: always() && steps.restore_cache.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         shell: bash
@@ -484,27 +536,53 @@ jobs:
           ls -lh "$OUT"
 
           TAG="portal2-ios-cache-${{ github.run_id }}"
-          gh release create "$TAG" \
-            "$OUT"/portal2-ios-cache.tar.zst.part-* \
-            "$OUT/SHA256SUMS.txt" \
-            --repo "$PRIVATE_REPO" \
-            --title "Portal 2 iOS compilation cache (${{ github.run_id }})" \
-            --notes "Private reusable SourceRecomp build cache. Xcode: $XCODE_VERSION; iOS SDK: $IOS_SDK_VERSION." \
-            --target main
+          TITLE="Portal 2 iOS compilation cache (${{ github.run_id }})"
+          NOTES="Private reusable SourceRecomp build cache. Xcode: $XCODE_VERSION; iOS SDK: $IOS_SDK_VERSION."
 
-      - name: Upload unsigned IPA to private storage
-        env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="portal2-ios-build-${{ github.run_id }}"
-          gh release create "$TAG" \
-            "$RUNNER_TEMP/Portal2-unsigned.ipa#Portal2-unsigned.ipa" \
-            --repo "$PRIVATE_REPO" \
-            --title "Portal 2 iOS unsigned IPA (${{ github.run_id }})" \
-            --notes "Unsigned iOS app bundle for personal installation/signing through SideStore. Does not include Portal 2 game data; copy the user's own game data into the app's Documents folder after installation." \
-            --target main
+          # Network/DNS failures on hosted macOS runners are transient. Create
+          # a draft once, retry uploads with --clobber, and publish only when
+          # every cache asset has arrived.
+          ensure_draft_release() {
+            for attempt in 1 2 3 4 5 6; do
+              if gh release view "$TAG" --repo "$PRIVATE_REPO" >/dev/null 2>&1; then
+                return 0
+              fi
+              if gh release create "$TAG" --draft --repo "$PRIVATE_REPO" \
+                  --title "$TITLE" --notes "$NOTES" --target main; then
+                return 0
+              fi
+              echo "::warning::Could not create/find cache release (attempt $attempt/6)."
+              sleep $((attempt * 10))
+            done
+            gh release view "$TAG" --repo "$PRIVATE_REPO" >/dev/null
+          }
+          retry_upload() {
+            for attempt in 1 2 3 4 5 6; do
+              if gh release upload "$TAG" "$@" --repo "$PRIVATE_REPO" --clobber; then
+                return 0
+              fi
+              echo "::warning::Cache asset upload failed (attempt $attempt/6); retrying."
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
+          publish_release() {
+            local release_id
+            release_id="$(gh release view "$TAG" --repo "$PRIVATE_REPO" --json databaseId --jq .databaseId)"
+            for attempt in 1 2 3 4 5 6; do
+              if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$release_id" -f draft=false; then
+                return 0
+              fi
+              echo "::warning::Could not publish cache release (attempt $attempt/6)."
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
+
+          ensure_draft_release
+          retry_upload "$OUT"/portal2-ios-cache.tar.zst.part-* "$OUT/SHA256SUMS.txt"
+          publish_release
+          echo "Private compilation cache uploaded and published."
 
       - name: Clean temporary Steam and build data
         if: always()
