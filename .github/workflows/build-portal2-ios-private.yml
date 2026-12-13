@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-          IOS_DEPS_SHA="$(shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | awk '{print $1}')"
+          IOS_DEPS_SHA="$( { shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch; } | shasum -a 256 | awk '{print $1}' )"
           MTLD3D_PATCH_SHA="$( { printf '%s\n' "$MTLD3D_UPSTREAM_REV" "$MTLD3D_IOS_GLUE_REV"; shasum -a 256 .github/patches/mtld3d-ios-*.py; } | shasum -a 256 | awk '{print $1}' )"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
