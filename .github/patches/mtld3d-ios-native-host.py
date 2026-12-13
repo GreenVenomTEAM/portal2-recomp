@@ -104,6 +104,7 @@ d3d9_manifest = read("windows/d3d9/Cargo.toml")
 d3d9_manifest = d3d9_manifest.replace('crate-type = ["cdylib"]', 'crate-type = ["cdylib", "rlib"]')
 d3d9_manifest = d3d9_manifest.replace('snmalloc-rs = { workspace = true }\n', '')
 d3d9_manifest = d3d9_manifest.replace('objc2-app-kit = { workspace = true }\n', '')
+d3d9_manifest = d3d9_manifest.replace('mtld3d-lock-memory = { workspace = true }\n', '')
 if 'target_os = "ios"' not in d3d9_manifest:
     d3d9_manifest += """
 [target.'cfg(not(target_os = "ios"))'.dependencies]
@@ -113,6 +114,7 @@ if 'target_os = "macos"' not in d3d9_manifest:
     d3d9_manifest += """
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true }
+mtld3d-lock-memory = { workspace = true }
 """
 write("windows/d3d9/Cargo.toml", d3d9_manifest)
 
@@ -160,6 +162,50 @@ ios_platform = ios_platform.replace(
 unsafe extern "C" {
     fn mtld3d_unix_call(code: u32, args: *mut c_void) -> i32;
 }""",
+    1,
+)
+# iOS has no host-provided Lock address-space heap; use the system allocator.
+ios_platform = ios_platform.replace(
+    "use mtld3d_lock_memory::{LockHeap, Reserve};",
+    """use mtld3d_core::page_box::PageSource;
+type Reserve = unsafe extern "C" fn(user: *mut c_void, len: usize, align: usize) -> *mut c_void;""",
+    1,
+)
+ios_platform = ios_platform.replace(
+    "    // SAFETY: the caller's contract is the one the heap relies on.\n    if unsafe { mtld3d_lock_memory::set_source(reserve, user) } {\n        D3D_OK\n    } else {\n        D3DERR_INVALIDCALL\n    }",
+    """    let _ = (reserve, user);
+    D3DERR_INVALIDCALL""",
+    1,
+)
+ios_platform = ios_platform.replace(
+    """pub fn lock_pages() -> PageSource {
+    if mtld3d_lock_memory::has_source() {
+        PageSource::Heap(&LockHeap)
+    } else {
+        PageSource::Global
+    }
+}""",
+    """pub fn lock_pages() -> PageSource {
+    PageSource::Global
+}""",
+    1,
+)
+ios_platform = ios_platform.replace(
+    "    let host_lock_memory = mtld3d_lock_memory::seal();",
+    "    let host_lock_memory = false;",
+    1,
+)
+ios_platform = ios_platform.replace(
+    """            if host_lock_memory {
+                "from the host's source"
+            } else {
+                "from the global allocator"
+            },""",
+    """            if host_lock_memory {
+                "from the host's source"
+            } else {
+                "from the iOS system allocator"
+            },""",
     1,
 )
 write("windows/d3d9/src/platform/ios.rs", ios_platform)
