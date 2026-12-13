@@ -166,7 +166,11 @@ patch(
 )
 
 d3d9_manifest = read("windows/d3d9/Cargo.toml")
-d3d9_manifest = d3d9_manifest.replace('crate-type = ["cdylib"]', 'crate-type = ["cdylib", "rlib"]')
+# This workspace links d3d9 into native/d3d9metal, which owns the exported
+# mtld3d_unix_call dispatcher. Building d3d9 as a standalone cdylib as well
+# creates a second, incomplete linkage unit with that symbol unresolved.
+# Keep d3d9 as an rlib here; d3d9metal is the final native static library.
+d3d9_manifest = d3d9_manifest.replace('crate-type = ["cdylib"]', 'crate-type = ["rlib"]')
 d3d9_manifest = d3d9_manifest.replace('snmalloc-rs = { workspace = true }\n', '')
 d3d9_manifest = d3d9_manifest.replace('objc2-app-kit = { workspace = true }\n', '')
 d3d9_manifest = d3d9_manifest.replace('mtld3d-lock-memory = { workspace = true }\n', '')
