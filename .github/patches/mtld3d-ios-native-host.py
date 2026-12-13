@@ -167,8 +167,7 @@ unsafe extern "C" {
 # iOS has no host-provided Lock address-space heap; use the system allocator.
 ios_platform = ios_platform.replace(
     "use mtld3d_lock_memory::{LockHeap, Reserve};",
-    """use mtld3d_core::page_box::PageSource;
-type Reserve = unsafe extern "C" fn(user: *mut c_void, len: usize, align: usize) -> *mut c_void;""",
+    """type Reserve = unsafe extern "C" fn(user: *mut c_void, len: usize, align: usize) -> *mut c_void;""",
     1,
 )
 ios_platform = ios_platform.replace(
