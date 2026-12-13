@@ -9,6 +9,7 @@ on:
       - 'runtime/d3d9_lock.c'
       - 'runtime/d3d9.c'
       - 'runtime/ios/metal_ios.m'
+      - 'runtime/ios/game_state.c'
 
 permissions:
   contents: read
