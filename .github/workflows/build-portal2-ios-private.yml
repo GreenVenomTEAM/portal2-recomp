@@ -386,6 +386,10 @@ jobs:
 
           mkdir -p "$METAL_TARGET"
           echo "Building pinned mtld3d fork for aarch64-apple-ios..."
+          # Cargo build scripts must inherit this explicitly; the native D3D9
+          # target refuses to compile if the Unix host is not selected too.
+          export MTLD3D_NATIVE_D3D=1
+          export MTLD3D_CRUMB=1
           (cd "$MTLD3D_SRC/native" && \
             CARGO_TARGET_DIR="$METAL_TARGET" \
             cargo build --profile production --target aarch64-apple-ios)
