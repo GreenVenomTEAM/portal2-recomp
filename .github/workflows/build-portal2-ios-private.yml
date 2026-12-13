@@ -201,11 +201,12 @@ jobs:
           set -euo pipefail
           XCODE_VERSION="$(xcodebuild -version | tr '\n' ' ')"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-          DEPS_SHA="$( { printf '%s\n' "$MTLD3D_UPSTREAM_REV" "$MTLD3D_IOS_GLUE_REV"; shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch .github/patches/mtld3d-ios-*.py; } | shasum -a 256 | awk '{print $1}' )"
-          EXPECTED="$XCODE_VERSION|iphoneos-$SDK_VERSION|deps-$DEPS_SHA"
+          IOS_DEPS_SHA="$(shasum -a 256 ios/deps/build.sh ios/deps/gl4es-ios.patch | awk '{print $1}')"
+          MTLD3D_PATCH_SHA="$( { printf '%s\n' "$MTLD3D_UPSTREAM_REV" "$MTLD3D_IOS_GLUE_REV"; shasum -a 256 .github/patches/mtld3d-ios-*.py; } | shasum -a 256 | awk '{print $1}' )"
           echo "XCODE_VERSION=$XCODE_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$SDK_VERSION" >> "$GITHUB_ENV"
-          echo "IOS_DEPS_SHA=$DEPS_SHA" >> "$GITHUB_ENV"
+          echo "IOS_DEPS_SHA=$IOS_DEPS_SHA" >> "$GITHUB_ENV"
+          echo "MTLD3D_PATCH_SHA=$MTLD3D_PATCH_SHA" >> "$GITHUB_ENV"
 
           CACHE_TAG="$(gh release list --repo "$PRIVATE_REPO" --limit 100 --json tagName,isDraft \
             --jq '[.[] | select(.isDraft == false and (.tagName | startswith("portal2-ios-cache-")))] | .[0].tagName')"
@@ -233,11 +234,22 @@ jobs:
           zstd -d -c "$RUNNER_TEMP/portal2-cache/cache.tar.zst" | tar -xf - -C "$GITHUB_WORKSPACE"
 
           META="$GITHUB_WORKSPACE/build/portal2-ios-cache.meta"
-          if [ -f "$META" ] && [ "$(cat "$META")" = "$EXPECTED" ]; then
-            echo "Private cache matches this Xcode and iOS SDK; object files and dependencies restored."
-            du -sh build/game/gen build/ios/device/obj work/ios-deps/device 2>/dev/null || true
+          if [ -f "$META" ]; then
+            IFS='|' read -r CACHED_XCODE CACHED_SDK CACHED_IOS_DEPS CACHED_MTLD3D < "$META" || true
+            if [ "$CACHED_XCODE" = "$XCODE_VERSION" ] && [ "$CACHED_SDK" = "iphoneos-$SDK_VERSION" ]; then
+              echo "Xcode and iOS SDK match; preserving generated objects and Cargo target cache."
+              if [ "$CACHED_IOS_DEPS" != "iosdeps-$IOS_DEPS_SHA" ]; then
+                echo "iOS dependency recipe changed; discarding only work/ios-deps."
+                rm -rf work/ios-deps
+              fi
+              echo "Cargo will validate source fingerprints and rebuild changed mtld3d files."
+              du -sh build/game/gen build/ios/device/obj work/ios-deps/device work/mtld3d-native-target 2>/dev/null || true
+            else
+              echo "Cache was built with a different Xcode/iOS SDK; discarding incompatible objects and dependencies."
+              rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps work/mtld3d-native-target
+            fi
           else
-            echo "Cache was built with a different Xcode/iOS SDK; discarding incompatible objects and dependencies."
+            echo "Cache metadata is missing; discarding unverified build outputs."
             rm -rf build/game/prep build/game/gen build/disasm-cache build/ios/device/obj work/ios-deps work/mtld3d-native-target
           fi
 
@@ -402,7 +414,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          printf '%s|iphoneos-%s|deps-%s' "$XCODE_VERSION" "$IOS_SDK_VERSION" "$IOS_DEPS_SHA" > build/portal2-ios-cache.meta
+          printf '%s|iphoneos-%s|iosdeps-%s|mtld3d-%s' "$XCODE_VERSION" "$IOS_SDK_VERSION" "$IOS_DEPS_SHA" "$MTLD3D_PATCH_SHA" > build/portal2-ios-cache.meta
 
           OUT="$RUNNER_TEMP/portal2-cache-upload"
           mkdir -p "$OUT"

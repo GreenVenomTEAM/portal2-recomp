@@ -607,7 +607,11 @@ host_layer = host_layer.replace(
 )
 old_latches = """        &AttachLatches {
             hwnd,
-            flags: AttachFlags::empty(),
+            flags: if hdr_enable {
+                AttachFlags::HDR_ENABLE_REQUESTED
+            } else {
+                AttachFlags::empty()
+            },
             pacing_bits: pack_pacing(&pacing),
             backing_scale: 1,
             backing_scale_sink: usize::try_from(backing_scale_sink_ptr)
