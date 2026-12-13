@@ -174,13 +174,16 @@ patch(
 patch(
     "windows/core/src/upload_pass.rs",
     """pub const fn is_expanded_upload(src_d3d_format: u32, gpu_format: PixelFormat) -> bool {
-    match upload_decode(src_d3d_format, gpu_format) {
-        Some(decode) => is_expansion(decode),
-        None => false,
-    }
+    matches!(
+        upload_decode(src_d3d_format, gpu_format),
+        Some(UploadDecode::R8G8B8)
+    )
 }""",
     """pub const fn is_expanded_upload(src_d3d_format: u32, gpu_format: PixelFormat) -> bool {
-    matches!(upload_decode(src_d3d_format, gpu_format), Some(UploadDecode::R8G8B8))
+    matches!(
+        upload_decode(src_d3d_format, gpu_format),
+        Some(UploadDecode::R8G8B8)
+    )
 }
 
 /// True when a DXT source is decoded from 4x4 blocks by the upload pass.
