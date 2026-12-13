@@ -812,6 +812,23 @@ if new_exports not in lib_rs:
     write("unix/unix/src/lib.rs", lib_rs)
 
 
+
+# The native d3d9metal wrapper calls this entry point to dispatch a thunk into
+# the Unix-side handler table. Upstream exposes the table for Wine, but does not
+# provide this native-host function in the pinned revision.
+native_dispatch = """#[cfg(native_d3d)]
+pub unsafe fn native_unix_call(code: u32, args: *mut c_void) -> i32 {
+    let handler =
+        DISPATCH_TABLE[usize::try_from(code).expect("a u32 thunk code fits usize")];
+    // SAFETY: the native wrapper forwards the thunk's original argument contract.
+    unsafe { handler(args) }
+}
+"""
+if "pub unsafe fn native_unix_call" not in lib_rs:
+    lib_rs += "\\n" + native_dispatch
+    write("unix/unix/src/lib.rs", lib_rs)
+
+
 # Keep AppKit-only attachment helpers out of the iOS target.
 patch(
     "unix/unix/src/metal/macdrv/attachment.rs",
