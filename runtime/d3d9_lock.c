@@ -36,7 +36,17 @@ static Alias *aliases;
 static Held *held;
 static size_t alias_count, alias_capacity, held_count, held_capacity;
 
-static int aliasing(void) { return rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM; }
+// The iOS build links MTLD3D's native implementation behind the fork-style
+// D3D9MetalHost bootstrap ABI. That bootstrap ABI does not imply fork-style
+// Lock storage: MTLD3D still returns pointers from its own system allocator.
+// Alias those host pages into guest address space just as for the upstream ABI.
+static int aliasing(void) {
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+    return 1;
+#else
+    return rt_d3d9_abi() == RT_D3D9_ABI_UPSTREAM;
+#endif
+}
 
 static void *grow(void *array, size_t *capacity, size_t item) {
     size_t next = *capacity ? 2 * *capacity : 64;
