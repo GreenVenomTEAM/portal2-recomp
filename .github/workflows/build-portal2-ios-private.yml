@@ -121,20 +121,41 @@ jobs:
 
           PARTS="$RUNNER_TEMP/portal2-game-data-parts"
           GAME_ROOT="$RUNNER_TEMP/portal2-game-plugins"
+          BUNDLE_NAME="portal2-ios-miles-plugins.tar.zst"
+          BUNDLE_SUMS="portal2-ios-miles-plugins.SHA256SUMS.txt"
           mkdir -p "$PARTS" "$GAME_ROOT"
-          gh release download "$TAG" --repo "$PRIVATE_REPO" \
-            --pattern 'portal2-game-data.tar.part-*' \
-            --pattern SHA256SUMS.txt \
-            --dir "$PARTS"
 
-          cd "$PARTS"
-          test -s SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
-          PART_COUNT="$(find . -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' | wc -l | tr -d '[:space:]')"
-          test "$PART_COUNT" -gt 0
-          echo "Verified $PART_COUNT archive parts; streaming only the Miles plugins needed by the iOS build."
+          ASSETS="$(gh release view "$TAG" --repo "$PRIVATE_REPO" --json assets --jq '.assets[].name')"
+          BUNDLE_OK=0
+          if grep -Fxq "$BUNDLE_NAME" <<< "$ASSETS" && grep -Fxq "$BUNDLE_SUMS" <<< "$ASSETS"; then
+            echo "Found compact cached Miles plugin bundle; skipping the 12+ GB depot download."
+            if gh release download "$TAG" --repo "$PRIVATE_REPO" \
+                --pattern "$BUNDLE_NAME" --pattern "$BUNDLE_SUMS" --dir "$PARTS" \
+                && (cd "$PARTS" && shasum -a 256 -c "$BUNDLE_SUMS") \
+                && zstd -t "$PARTS/$BUNDLE_NAME" \
+                && zstd -d -c "$PARTS/$BUNDLE_NAME" | tar -xf - -C "$GAME_ROOT"; then
+              BUNDLE_OK=1
+            else
+              echo "Cached plugin bundle failed verification; falling back to the original depot parts."
+              rm -f "$PARTS/$BUNDLE_NAME" "$PARTS/$BUNDLE_SUMS"
+              rm -rf "$GAME_ROOT"
+              mkdir -p "$GAME_ROOT"
+            fi
+          fi
 
-          GAME_ROOT="$GAME_ROOT" PARTS="$PARTS" python3 - <<'PY'
+          if [ "$BUNDLE_OK" -ne 1 ]; then
+            echo "No valid compact bundle; downloading the saved depot parts once."
+            gh release download "$TAG" --repo "$PRIVATE_REPO" \
+              --pattern 'portal2-game-data.tar.part-*' \
+              --pattern SHA256SUMS.txt \
+              --dir "$PARTS"
+
+            (cd "$PARTS" && test -s SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+            PART_COUNT="$(find "$PARTS" -maxdepth 1 -type f -name 'portal2-game-data.tar.part-*' | wc -l | tr -d '[:space:]')"
+            test "$PART_COUNT" -gt 0
+            echo "Verified $PART_COUNT archive parts; streaming only the Miles plugins needed by the iOS build."
+
+            GAME_ROOT="$GAME_ROOT" PARTS="$PARTS" python3 - <<'PY'
           import glob, os, shutil, subprocess, tarfile
           from pathlib import Path
 
@@ -169,7 +190,6 @@ jobs:
                           shutil.copyfileobj(source, output, 8 * 1024 * 1024)
                       found.add(name)
                       print(f"Extracted {name} ({destination.stat().st_size} bytes)")
-              # tarfile stops at the tar end markers; drain the remaining pipe so cat exits cleanly.
               with open(os.devnull, "wb") as sink:
                   shutil.copyfileobj(cat.stdout, sink, 8 * 1024 * 1024)
               cat.stdout.close()
@@ -186,6 +206,26 @@ jobs:
               raise SystemExit("Required Miles MP3 voice decoder bin/linux32/mssmp3.asi is absent from depot 621")
           print("Miles voice decoder verified; optional plugins:", sorted(found - {required}))
           PY
+
+            PLUGIN_FILES=()
+            for rel in bin/linux32/mssmp3.asi bin/linux32/mssvoice.asi bin/linux32/binkawin.asi bin/linux32/mssmixer.mix portal2/resource/game.icns; do
+              [ ! -f "$GAME_ROOT/$rel" ] || PLUGIN_FILES+=("$rel")
+            done
+            if [ "${#PLUGIN_FILES[@]}" -gt 0 ]; then
+              tar -C "$GAME_ROOT" -cf - "${PLUGIN_FILES[@]}" | zstd -T0 -3 -o "$PARTS/$BUNDLE_NAME"
+              (cd "$PARTS" && shasum -a 256 "$BUNDLE_NAME" > "$BUNDLE_SUMS")
+              if gh release upload "$TAG" "$PARTS/$BUNDLE_NAME" "$PARTS/$BUNDLE_SUMS" \
+                  --repo "$PRIVATE_REPO" --clobber; then
+                echo "Uploaded compact plugin bundle for all subsequent builds."
+              else
+                echo "::warning::Could not upload the compact plugin bundle; this build can still continue."
+              fi
+            fi
+          fi
+
+          test -s "$GAME_ROOT/bin/linux32/mssmp3.asi"
+          echo "Miles plugin payload ready:"
+          du -sh "$GAME_ROOT"
 
           # Discard the multi-GB depot parts before restoring the build cache.
           rm -rf "$PARTS"
