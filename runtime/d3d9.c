@@ -1446,6 +1446,14 @@ void d3d9_manual_IDirect3DDevice9_SetGammaRamp(CPU *c, void *self, uint32_t a) {
     if (rt_d3d9_window_gamma(window, ramp) == 0) gamma_state.applied = 1;
 }
 
+// iOS memory warnings are delivered on UIKit's thread. Defer the D3D9
+// eviction to the next device Present, where the guest API lock is held and
+// the current frame can retire its managed textures after its recorded draws.
+static int rt_d3d9_managed_eviction_pending;
+void rt_d3d9_memory_warning(void) {
+    __atomic_store_n(&rt_d3d9_managed_eviction_pending, 1, __ATOMIC_RELEASE);
+}
+
 // Une requête libérée puis réallouée à la même adresse peut retrouver une
 // entrée périmée : seul un événement en profite, et un événement jamais émis
 // n'a rien à attendre.
@@ -1454,6 +1462,13 @@ static int d3d9_present_call(CPU *c, const char *name, void *data) {
     const D3d9Method *m = data;
     if (m->name[9] == 'D') {   // IDirect3DDevice9::Present (pas la chaîne d'échange)
         void *device = self_of(c, m);
+        if (__atomic_exchange_n(&rt_d3d9_managed_eviction_pending, 0, __ATOMIC_ACQ_REL)) {
+            typedef int32_t (*EvictManagedResources)(void *);
+            int32_t hr = D3D9_HOST(((EvictManagedResources)D3D9_VTBL(device)
+                [D3D9_SLOT_IDirect3DDevice9_EvictManagedResources])(device));
+            fprintf(stderr, "[ios] memory pressure: EvictManagedResources returned 0x%08x\n",
+                    (uint32_t)hr);
+        }
         rt_native_plugins_present(device);   // greffons natifs (native_plugin.c), verrou invité tenu
         if (fps_overlay_tick()) D3D9_HOST_VOID(draw_overlay(device));   // compté sous le verrou invité, dessiné sans
     }
