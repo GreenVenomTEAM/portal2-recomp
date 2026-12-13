@@ -41,6 +41,17 @@ for rel in (
 ):
     glue_file(rel)
 
+# The modern upstream D3D9 host glue installs a Lock-memory callback backed by
+# mtld3d-lock-memory. iOS intentionally has no such dependency or Mach VM heap:
+# use the system allocator and initialize the native host without that callback.
+write("windows/d3d9/src/host.rs", r'''pub fn attach() -> bool {
+    crate::platform::init_once();
+    true
+}
+
+pub const fn pin_image() {}
+''')
+
 patch(
     "native/d3d9metal/src/lib.rs",
     "    d3d9::host::attach();",
