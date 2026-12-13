@@ -583,7 +583,11 @@ old_request = """    let LayerAttachRequest {
 new_request = """    let hwnd = request.hwnd;
     let width = request.width;
     let height = request.height;
-    let pacing = request.pacing.clone();
+    let pacing = PresentPacing {
+        vsync_requested: request.pacing.vsync_requested,
+        max_fps: request.pacing.max_fps,
+        mode_hz: request.pacing.mode_hz,
+    };
     let clock_micro_hz = request.clock_micro_hz;
     let hdr_enable = request.hdr_enable;
     let color_space = request.color_space.clone();
