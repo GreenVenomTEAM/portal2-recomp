@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/build-portal2-ios-private.yml'
       - '.github/patches/mtld3d-ios-*.py'
+      - 'runtime/d3d9_lock.c'
 
 permissions:
   contents: read
