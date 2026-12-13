@@ -2,6 +2,10 @@ name: Build Portal 2 for iOS (private IPA + persistent cache)
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-portal2-ios-private.yml'
+      - '.github/patches/mtld3d-ios-*.py'
 
 permissions:
   contents: read
