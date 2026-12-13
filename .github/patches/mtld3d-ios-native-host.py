@@ -646,6 +646,14 @@ host_layer = host_layer.replace(
         },""",
     1,
 )
+if "pub fn main_display_panel_pixels()" not in host_layer:
+    host_layer += """
+pub fn main_display_panel_pixels() -> Option<(u32, u32)> {
+    let host = mtld3d_core::native_host::get()?;
+    let modes = host.display_modes();
+    modes.first().map(|&(width, height, _)| (width, height))
+}
+"""
 write("unix/unix/src/metal/host_layer.rs", host_layer)
 
 metal_rs = read("unix/unix/src/metal.rs")
@@ -665,13 +673,32 @@ full_reexport = match.group(0)
 ios_reexport = """#[cfg(all(feature = "native-host", target_os = "ios"))]
 pub use macdrv::{
     INSTALLS_CRASH_HANDLER, attach_metal_layer, declare_latency_critical_activity,
-    detach_metal_layer, poll_from_present, present_client_surface, retire_metal_view,
-    set_cursor_overlay, set_display_sync_enabled,
+    detach_metal_layer, main_display_panel_pixels, poll_from_present,
+    present_client_surface, retire_metal_view, set_cursor_overlay,
+    set_display_sync_enabled,
 };"""
 metal_rs = metal_rs[:match.start()] + (
     '#[cfg(not(all(feature = "native-host", target_os = "ios")))]\n'
     + full_reexport + '\n' + ios_reexport
 ) + metal_rs[match.end():]
 write("unix/unix/src/metal.rs", metal_rs)
+
+lib_rs = read("unix/unix/src/lib.rs")
+old_exports = """pub use metal::{
+    f64_to_u32_saturating, retain_attached_view, run_on_main_thread, run_on_main_thread_async,
+    view_pixels,
+};"""
+new_exports = """#[cfg(not(all(feature = "native-host", target_os = "ios")))]
+pub use metal::{
+    f64_to_u32_saturating, retain_attached_view, run_on_main_thread, run_on_main_thread_async,
+    view_pixels,
+};
+#[cfg(all(feature = "native-host", target_os = "ios"))]
+pub use metal::f64_to_u32_saturating;"""
+if new_exports not in lib_rs:
+    if old_exports not in lib_rs:
+        raise SystemExit("unix/unix/src/lib.rs: public metal re-export block not found")
+    lib_rs = lib_rs.replace(old_exports, new_exports, 1)
+    write("unix/unix/src/lib.rs", lib_rs)
 
 print("Applied upstream mtld3d iOS native-host integration.")
