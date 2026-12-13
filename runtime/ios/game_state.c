@@ -108,7 +108,7 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
         engine_client = rt_invoke(c, create, args, 2);
         rt_free(name);
         if (!engine_client) return;
-        fprintf(stderr, "[ios] viewmodel diagnostic: VEngineClient015 ready\\n");
+        fprintf(stderr, "[ios] viewmodel diagnostic: VEngineClient015 ready\n");
     }
     uint32_t method = R32(R32(engine_client) + 52 * 4); // GetLevelName, Portal 2 Linux ABI
     uint32_t level = rt_invoke(c, method, &engine_client, 1);
@@ -122,7 +122,7 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     snprintf(last_level, sizeof(last_level), "%s", current);
     uint32_t draw = find_convar(c, "r_drawviewmodel");
     uint32_t fov = find_convar(c, "viewmodel_fov");
-    fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\\n",
+    fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\n",
             current, draw ? convar_string(draw) : "<missing>",
             fov ? convar_string(fov) : "<missing>");
 }
