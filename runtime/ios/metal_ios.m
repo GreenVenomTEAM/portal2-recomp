@@ -21,6 +21,7 @@
 #include <math.h>
 #include <mach/mach.h>
 #include <mach/task_info.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,9 +38,20 @@ void rt_ios_request_frame_rate(void);  // gl_ios.m
 int rt_renderer_request(const char *value);   // runtime/d3d9.c
 _Atomic int rt_ios_metal_active;   // une image présentée par Direct3D 9 (compteur : « METAL »)
 static id<MTLDevice> rt_ios_metal_device;
+static _Atomic unsigned long rt_ios_memory_warning_frame;
 static void presented(void) {
     unsigned long frame = ++rt_ios_frames;
     rt_ios_metal_active = 1;
+    // Check whether managed-resource eviction after the last memory warning
+    // actually returned Metal memory once queued GPU work had time to retire.
+    unsigned long warning_frame = atomic_load_explicit(&rt_ios_memory_warning_frame, memory_order_acquire);
+    if (warning_frame && frame == warning_frame + 30) {
+        if (rt_ios_metal_device) {
+            fprintf(stderr, "[ios] Metal memory after managed eviction: %.1f MiB allocated\n",
+                    (double)rt_ios_metal_device.currentAllocatedSize / (1024.0 * 1024.0));
+        }
+        atomic_store_explicit(&rt_ios_memory_warning_frame, 0, memory_order_release);
+    }
     // Sample Metal's live allocation periodically; never log every frame.
     if (rt_ios_metal_device && frame % 300 == 0) {
         unsigned long long used = (unsigned long long)rt_ios_metal_device.currentAllocatedSize;
@@ -62,9 +74,6 @@ static void metal_memory_warning(NSNotification *notification) {
         fprintf(stderr, "[ios] Metal memory warning received\n");
     }
 
-    // Metal allocation alone does not explain an iOS jetsam decision. Record
-    // the process footprint alongside it so the next log separates GPU memory
-    // from the complete app's physical-memory charge.
     task_vm_info_data_t vm = {0};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
@@ -78,6 +87,14 @@ static void metal_memory_warning(NSNotification *notification) {
     } else {
         fprintf(stderr, "[ios] process memory query failed: kern_return=%d\n", result);
     }
+
+    // UIKit may call this on its main thread while the guest is rendering.
+    // Ask the D3D9 bridge to evict managed textures at the next safe Present.
+    atomic_store_explicit(&rt_ios_memory_warning_frame,
+                          atomic_load_explicit(&rt_ios_frames, memory_order_acquire),
+                          memory_order_release);
+    extern void rt_d3d9_memory_warning(void);
+    rt_d3d9_memory_warning();
 }
 // libd3d9metal.a n'est liée dans l'exécutable qu'avec tools/build_ios.py
 // --d3d9metal, qui définit alors RT_D3D9METAL_STATIC pour ce fichier (et pour
