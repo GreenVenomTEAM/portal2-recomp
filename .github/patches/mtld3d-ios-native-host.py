@@ -587,36 +587,7 @@ pub fn try_leave(
 }
 ''')
 
-write("windows/d3d9/src/host.rs", r'''use core::{ffi::c_void, ptr};
-
-use mtld3d_core::native_host;
-use mtld3d_lock_memory::Reserve;
-
-unsafe extern "C" fn reserve_lock_memory(
-    _user: *mut c_void,
-    len: usize,
-    align: usize,
-) -> *mut c_void {
-    let Some(host) = native_host::get() else {
-        return ptr::null_mut();
-    };
-    host.alloc_app(len, align)
-        .map_or(ptr::null_mut(), |allocation| allocation.as_ptr().cast())
-}
-
-pub fn attach() -> bool {
-    let reserve: Reserve = reserve_lock_memory;
-    // SAFETY: the native wrapper has installed the host callback table first.
-    let status = unsafe {
-        crate::platform::set_lock_memory_source(Some(reserve), ptr::null_mut())
-    };
-    if status != 0 {
-        log::error!(
-            target: crate::LOG_TARGET,
-            "failed to install the iOS Lock-memory reserve callback: HRESULT {status:#x}",
-        );
-        return false;
-    }
+write("windows/d3d9/src/host.rs", r'''pub fn attach() -> bool {
     crate::platform::init_once();
     true
 }
