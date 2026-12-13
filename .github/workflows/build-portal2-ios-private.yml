@@ -379,11 +379,12 @@ jobs:
           GLUE_REF="$(git -C "$MTLD3D_SRC" rev-parse FETCH_HEAD)"
           echo "Using upstream mtld3d revision: $MTLD3D_UPSTREAM_REV"
           echo "Using iOS host glue revision: $MTLD3D_IOS_GLUE_REV"
-          python3 -m py_compile .github/patches/mtld3d-ios-native-host.py .github/patches/mtld3d-ios-bc-fallback-v019.py
+          python3 -m py_compile .github/patches/mtld3d-ios-native-host.py .github/patches/mtld3d-ios-bc-fallback-v019.py .github/patches/mtld3d-ios-memory-pressure.py
           python3 .github/patches/mtld3d-ios-native-host.py "$MTLD3D_SRC" "$GLUE_REF"
           python3 .github/patches/mtld3d-ios-bc-fallback-v019.py "$MTLD3D_SRC"
           python3 .github/patches/mtld3d-ios-crash-breadcrumbs.py "$MTLD3D_SRC"
           python3 .github/patches/mtld3d-ios-memwatch-cadence.py "$MTLD3D_SRC"
+          python3 .github/patches/mtld3d-ios-memory-pressure.py "$MTLD3D_SRC"
 
           mkdir -p "$METAL_TARGET"
           echo "Building pinned mtld3d fork for aarch64-apple-ios..."
