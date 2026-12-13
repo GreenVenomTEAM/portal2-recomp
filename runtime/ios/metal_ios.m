@@ -19,6 +19,8 @@
 #import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
+#include <mach/mach.h>
+#include <mach/task_info.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,10 +53,30 @@ static void presented(void) {
 static void metal_memory_warning(NSNotification *notification) {
     (void)notification;
     if (rt_ios_metal_device) {
-        fprintf(stderr, "[ios] Metal memory warning: %.1f MiB allocated\n",
-                (double)rt_ios_metal_device.currentAllocatedSize / (1024.0 * 1024.0));
+        unsigned long long used = (unsigned long long)rt_ios_metal_device.currentAllocatedSize;
+        unsigned long long budget = (unsigned long long)rt_ios_metal_device.recommendedMaxWorkingSetSize;
+        fprintf(stderr, "[ios] Metal memory warning: %.1f / %.1f MiB allocated\n",
+                (double)used / (1024.0 * 1024.0),
+                (double)budget / (1024.0 * 1024.0));
     } else {
         fprintf(stderr, "[ios] Metal memory warning received\n");
+    }
+
+    // Metal allocation alone does not explain an iOS jetsam decision. Record
+    // the process footprint alongside it so the next log separates GPU memory
+    // from the complete app's physical-memory charge.
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+    if (result == KERN_SUCCESS) {
+        fprintf(stderr,
+                "[ios] process memory at warning: phys_footprint %.1f MiB, resident %.1f MiB, internal %.1f MiB, compressed %.1f MiB\n",
+                (double)vm.phys_footprint / (1024.0 * 1024.0),
+                (double)vm.resident_size / (1024.0 * 1024.0),
+                (double)vm.internal / (1024.0 * 1024.0),
+                (double)vm.compressed / (1024.0 * 1024.0));
+    } else {
+        fprintf(stderr, "[ios] process memory query failed: kern_return=%d\n", result);
     }
 }
 // libd3d9metal.a n'est liée dans l'exécutable qu'avec tools/build_ios.py
