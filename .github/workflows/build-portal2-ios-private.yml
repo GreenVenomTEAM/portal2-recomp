@@ -494,7 +494,7 @@ jobs:
           RELEASE_ID="$(gh release view "$TAG" --repo "$PRIVATE_REPO" --json databaseId --jq .databaseId)"
           PUBLISHED=0
           for attempt in 1 2 3 4 5 6; do
-            if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$RELEASE_ID" -f draft=false; then
+            if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$RELEASE_ID" -F draft=false; then
               PUBLISHED=1
               break
             fi
@@ -570,7 +570,7 @@ jobs:
             local release_id
             release_id="$(gh release view "$TAG" --repo "$PRIVATE_REPO" --json databaseId --jq .databaseId)"
             for attempt in 1 2 3 4 5 6; do
-              if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$release_id" -f draft=false; then
+              if gh api --method PATCH "repos/$PRIVATE_REPO/releases/$release_id" -F draft=false; then
                 return 0
               fi
               echo "::warning::Could not publish cache release (attempt $attempt/6)."
