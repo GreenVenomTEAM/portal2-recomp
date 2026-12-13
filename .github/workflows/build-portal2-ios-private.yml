@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: portal2-ios-private-build
-  cancel-in-progress: false
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/mtld3d-v019-ios-experiment') }}
 
 jobs:
   build:
