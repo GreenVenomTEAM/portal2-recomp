@@ -210,6 +210,21 @@ ios_platform = ios_platform.replace('#[path = "native/cursor.rs"]', '#[path = "i
 ios_platform = ios_platform.replace('#[path = "native/fullscreen.rs"]', '#[path = "ios/fullscreen.rs"]')
 ios_platform = ios_platform.replace('#[path = "native/view.rs"]', '#[path = "ios/view.rs"]')
 ios_platform = ios_platform.replace("fn init_once()", "pub(crate) fn init_once()", 1)
+# iOS has no exclusive display-mode switching, but fullscreen D3D requests
+# must still be accepted: UIKit owns the screen and the iOS fullscreen shim
+# deliberately keeps the existing host view/layer without changing its mode.
+old_fullscreen_policy = """/// Exclusive fullscreen is not offered: `CreateDevice` and `Reset` refuse `Windowed = FALSE`.
+pub const fn exclusive_fullscreen() -> bool {
+    false
+}"""
+new_fullscreen_policy = """/// Accept D3D fullscreen requests; UIKit owns the display mode on iOS.
+pub const fn exclusive_fullscreen() -> bool {
+    true
+}"""
+if new_fullscreen_policy not in ios_platform:
+    if old_fullscreen_policy not in ios_platform:
+        raise SystemExit("platform/native.rs: exclusive_fullscreen policy anchor not found")
+    ios_platform = ios_platform.replace(old_fullscreen_policy, new_fullscreen_policy, 1)
 old_dispatch = """pub unsafe fn dispatch_unix_call(code: u32, args: *mut c_void) -> i32 {
     let handler =
         mtld3d_unix::DISPATCH_TABLE[usize::try_from(code).expect("a u32 thunk code fits usize")];
