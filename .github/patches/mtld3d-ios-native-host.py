@@ -138,6 +138,33 @@ patch(
     }""",
 )
 
+# iOS is always a native host target. Do not rely on an inherited environment
+# flag to select the native D3D path in Cargo build scripts.
+patch(
+    "unix/unix/build.rs",
+    """    let native_d3d = std::env::var("MTLD3D_NATIVE_D3D").is_ok_and(|v| !v.is_empty() && v != "0");
+    if native_d3d {
+        println!("cargo:rustc-cfg=native_d3d");
+    }""",
+    """    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let native_d3d = target_os == "ios"
+        || std::env::var("MTLD3D_NATIVE_D3D").is_ok_and(|v| !v.is_empty() && v != "0");
+    if native_d3d {
+        println!("cargo:rustc-cfg=native_d3d");
+    }"""
+)
+
+patch(
+    "windows/d3d9/build.rs",
+    """    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        native_d3d_set();
+    }""",
+    """    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "windows" && target_os != "ios" {
+        native_d3d_set();
+    }"""
+)
+
 d3d9_manifest = read("windows/d3d9/Cargo.toml")
 d3d9_manifest = d3d9_manifest.replace('crate-type = ["cdylib"]', 'crate-type = ["cdylib", "rlib"]')
 d3d9_manifest = d3d9_manifest.replace('snmalloc-rs = { workspace = true }\n', '')
