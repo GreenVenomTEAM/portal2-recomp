@@ -825,7 +825,7 @@ pub unsafe fn native_unix_call(code: u32, args: *mut c_void) -> i32 {
 }
 """
 if "pub unsafe fn native_unix_call" not in lib_rs:
-    lib_rs += "\\n" + native_dispatch
+    lib_rs += "\n" + native_dispatch
     write("unix/unix/src/lib.rs", lib_rs)
 
 
