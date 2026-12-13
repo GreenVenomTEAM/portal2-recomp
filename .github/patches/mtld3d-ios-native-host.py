@@ -88,6 +88,18 @@ snmalloc-rs = { workspace = true }
 """
 write("unix/unix/Cargo.toml", unix_manifest)
 
+patch(
+    "unix/unix/build.rs",
+    """    let target = std::env::var("TARGET").unwrap();
+    if !target.contains("apple") || native_d3d {
+        return;
+    }""",
+    """    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "macos" || native_d3d {
+        return;
+    }""",
+)
+
 d3d9_manifest = read("windows/d3d9/Cargo.toml")
 d3d9_manifest = d3d9_manifest.replace('crate-type = ["cdylib"]', 'crate-type = ["cdylib", "rlib"]')
 d3d9_manifest = d3d9_manifest.replace('snmalloc-rs = { workspace = true }\n', '')
