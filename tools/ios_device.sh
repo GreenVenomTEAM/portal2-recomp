@@ -75,11 +75,23 @@ install)
 data)
   # Dossiers du profil (ios_data) : Portal 2 sans la bande son ni sdk_content
   # (~11,5 Go), Half-Life 2 avec les épisodes et Lost Coast (~10 Go).
+  # Validate the complete source layout before touching the device. Previously,
+  # absent directories were silently skipped and the completion marker was still
+  # written, making a partial install look complete to setup.sh.
+  for d in $IOS_DATA; do
+    if [ ! -d "$GAME_ROOT/$d" ]; then
+      echo "missing required iOS game-data directory: $GAME_ROOT/$d" >&2
+      echo "data copy aborted; completion marker was not written" >&2
+      exit 1
+    fi
+  done
+  [ -d "$PREP" ] || { echo "missing prep directory: $PREP" >&2; exit 1; }
+  [ -d "$LINUX_ROOT" ] || { echo "missing Linux runtime directory: $LINUX_ROOT" >&2; exit 1; }
   mark_data incomplete
   copy_to "$APP_ID" "$PREP" Documents/prep
   copy_to "$APP_ID" "$LINUX_ROOT" Documents/linux
   for d in $IOS_DATA; do
-    [ -e "$GAME_ROOT/$d" ] && copy_to "$APP_ID" "$GAME_ROOT/$d" "Documents/game/$d"
+    copy_to "$APP_ID" "$GAME_ROOT/$d" "Documents/game/$d"
   done
   mark_data complete
   ;;
