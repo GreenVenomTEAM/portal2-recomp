@@ -92,6 +92,8 @@ static const char *convar_string(uint32_t convar) {
     return plausible(text) ? GPTR(text) : "";
 }
 
+static void run_console_command(CPU *c, const char *line);
+
 // ---- Diagnostic viewmodel après chaque changement de carte ----------------
 // Portal 2 Linux expose VEngineClient015::GetLevelName à l'entrée 52.
 // Lecture seule : on journalise les variables qui peuvent masquer le modèle,
@@ -125,6 +127,9 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\n",
             current, draw ? convar_string(draw) : "<missing>",
             fov ? convar_string(fov) : "<missing>");
+    // Read-only client entity inventory after each map transition.
+    run_console_command(c, "cl_find_ent viewmodel");
+    run_console_command(c, "cl_find_ent portalgun");
 }
 static int set_convar(CPU *c, uint32_t convar, const char *value) {
     uint32_t text = guest_text(value);
