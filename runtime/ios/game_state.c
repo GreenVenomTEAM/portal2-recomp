@@ -96,6 +96,7 @@ static void run_console_command(CPU *c, const char *line);
 
 // ---- Inventaire direct des entités client (lecture seule) -----------------
 static uint32_t client_entity_list;
+static uint64_t next_entity_inventory_query, entity_inventory_retry_until;
 
 static void poll_client_entity_inventory(CPU *c) {
     if (!client_entity_list) {
@@ -161,6 +162,18 @@ static void poll_client_entity_inventory(CPU *c) {
             count, highest, matched);
 }
 
+// L'interface peut exister avant que les entités du niveau soient enregistrées.
+// Réessayer brièvement après le premier nom de carte, sans spammer chaque frame.
+static void poll_entity_inventory_retry(CPU *c, uint64_t now) {
+    if (!entity_inventory_retry_until || now > entity_inventory_retry_until) {
+        entity_inventory_retry_until = 0;
+        return;
+    }
+    if (now < next_entity_inventory_query) return;
+    next_entity_inventory_query = now + 750;
+    poll_client_entity_inventory(c);
+}
+
 // ---- Diagnostic viewmodel après chaque changement de carte ----------------
 // Portal 2 Linux expose VEngineClient015::GetLevelName à l'entrée 52.
 // Lecture seule : on journalise les variables qui peuvent masquer le modèle,
@@ -187,8 +200,13 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     char current[sizeof(last_level)];
     memcpy(current, GPTR(level), length);
     current[length] = 0;
-    if (!strcmp(current, last_level)) return;
+    if (!strcmp(current, last_level)) {
+        poll_entity_inventory_retry(c, now);
+        return;
+    }
     snprintf(last_level, sizeof(last_level), "%s", current);
+    entity_inventory_retry_until = now + 15000;
+    next_entity_inventory_query = now;
     uint32_t draw = find_convar(c, "r_drawviewmodel");
     uint32_t fov = find_convar(c, "viewmodel_fov");
     fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\n",
@@ -197,7 +215,7 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     // Read-only client entity inventory after each map transition.
     run_console_command(c, "cl_find_ent viewmodel");
     run_console_command(c, "cl_find_ent portalgun");
-    poll_client_entity_inventory(c);
+    poll_entity_inventory_retry(c, now);
 }
 static int set_convar(CPU *c, uint32_t convar, const char *value) {
     uint32_t text = guest_text(value);
