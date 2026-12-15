@@ -94,6 +94,73 @@ static const char *convar_string(uint32_t convar) {
 
 static void run_console_command(CPU *c, const char *line);
 
+// ---- Inventaire direct des entités client (lecture seule) -----------------
+static uint32_t client_entity_list;
+
+static void poll_client_entity_inventory(CPU *c) {
+    if (!client_entity_list) {
+        const GuestModule *client = rt_find_module("client.so");
+        uint32_t create = client ? rt_module_symbol(client, "CreateInterface") : 0;
+        if (!client || !create) {
+            fprintf(stderr, "[ios] entity inventory: client.so/CreateInterface unavailable\n");
+            return;
+        }
+        uint32_t name = guest_text("VClientEntityList003");
+        if (!name) return;
+        uint32_t args[2] = {name, 0};
+        client_entity_list = rt_invoke(c, create, args, 2);
+        rt_free(name);
+        if (!plausible(client_entity_list)) {
+            client_entity_list = 0;
+            fprintf(stderr, "[ios] entity inventory: VClientEntityList003 unavailable\n");
+            return;
+        }
+        fprintf(stderr, "[ios] entity inventory: VClientEntityList003 ready\n");
+    }
+
+    uint32_t vtable = R32(client_entity_list);
+    if (!plausible(vtable) || !plausible(R32(vtable + 20)) ||
+        !plausible(R32(vtable + 24)) || !plausible(R32(vtable))) {
+        fprintf(stderr, "[ios] entity inventory: invalid interface vtable\n");
+        client_entity_list = 0;
+        return;
+    }
+    // IClientEntityList: NumberOfEntities(bool) = slot 5,
+    // GetHighestEntityIndex() = slot 6, GetClientNetworkable(int) = slot 0.
+    uint32_t count_args[2] = {client_entity_list, 0};
+    int32_t count = (int32_t)rt_invoke(c, R32(vtable + 20), count_args, 2);
+    int32_t highest = (int32_t)rt_invoke(c, R32(vtable + 24), &client_entity_list, 1);
+    if (count < 0 || count > 8192 || highest < -1 || highest > 8192) {
+        fprintf(stderr, "[ios] entity inventory: invalid count=%d highest=%d\n", count, highest);
+        return;
+    }
+    int matched = 0;
+    for (int32_t index = 0; index <= highest; ++index) {
+        uint32_t entity_args[2] = {client_entity_list, (uint32_t)index};
+        uint32_t networkable = rt_invoke(c, R32(vtable), entity_args, 2);
+        if (!plausible(networkable)) continue;
+        uint32_t network_vtable = R32(networkable);
+        if (!plausible(network_vtable) || !plausible(R32(network_vtable + 8))) continue;
+        // IClientNetworkable::GetClientClass() = slot 2.
+        uint32_t client_class = rt_invoke(c, R32(network_vtable + 8), &networkable, 1);
+        if (!plausible(client_class)) continue;
+        uint32_t class_name = R32(client_class + 8); // ClientClass::m_pNetworkName
+        if (!plausible(class_name)) continue;
+        uint32_t length = rt_string_length(c, class_name);
+        if (!length || length >= 128) continue;
+        char local_name[128];
+        memcpy(local_name, GPTR(class_name), length);
+        local_name[length] = 0;
+        if (strstr(local_name, "ViewModel") || strstr(local_name, "viewmodel") ||
+            strstr(local_name, "Portal") || strstr(local_name, "portal")) {
+            fprintf(stderr, "[ios] entity[%d]: %s\n", index, local_name);
+            ++matched;
+        }
+    }
+    fprintf(stderr, "[ios] entity inventory: count=%d highest=%d matching=%d\n",
+            count, highest, matched);
+}
+
 // ---- Diagnostic viewmodel après chaque changement de carte ----------------
 // Portal 2 Linux expose VEngineClient015::GetLevelName à l'entrée 52.
 // Lecture seule : on journalise les variables qui peuvent masquer le modèle,
@@ -130,6 +197,7 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     // Read-only client entity inventory after each map transition.
     run_console_command(c, "cl_find_ent viewmodel");
     run_console_command(c, "cl_find_ent portalgun");
+    poll_client_entity_inventory(c);
 }
 static int set_convar(CPU *c, uint32_t convar, const char *value) {
     uint32_t text = guest_text(value);
