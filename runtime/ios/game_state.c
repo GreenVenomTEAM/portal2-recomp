@@ -23,6 +23,7 @@
 #include "game_ios.h"
 #include "modules.h"
 #include "rt.h"
+#include "portal2_viewmodel.h"
 
 static uint32_t engine_vgui;      // objet IEngineVGui invité (0 : pas encore)
 static uint32_t engine_client;    // VEngineClient015 : nom de la carte courante
@@ -92,13 +93,14 @@ static const char *convar_string(uint32_t convar) {
     return plausible(text) ? GPTR(text) : "";
 }
 
-static void run_console_command(CPU *c, const char *line);
-
 // ---- Inventaire direct des entités client (lecture seule) -----------------
 static uint32_t client_entity_list;
+static int client_gun, client_has_view;
+static P2ViewTrial trial;
 static uint64_t next_entity_inventory_query, entity_inventory_retry_until;
 
 static void poll_client_entity_inventory(CPU *c) {
+    client_gun = client_has_view = 0;
     if (!client_entity_list) {
         const GuestModule *client = rt_find_module("client.so");
         uint32_t create = client ? rt_module_symbol(client, "CreateInterface") : 0;
@@ -152,14 +154,16 @@ static void poll_client_entity_inventory(CPU *c) {
         char local_name[128];
         memcpy(local_name, GPTR(class_name), length);
         local_name[length] = 0;
-        if (strstr(local_name, "ViewModel") || strstr(local_name, "viewmodel") ||
-            strstr(local_name, "Portal") || strstr(local_name, "portal")) {
-            fprintf(stderr, "[ios] entity[%d]: %s\n", index, local_name);
+        if (!strcmp(local_name, "CWeaponPortalgun")) {
+            client_gun = client_gun ? -1 : index;
+            ++matched;
+        } else if (!strcmp(local_name, "CPredictedViewModel") || !strcmp(local_name, "CBaseViewModel")) {
+            client_has_view = 1;
             ++matched;
         }
     }
-    fprintf(stderr, "[ios] entity inventory: count=%d highest=%d matching=%d\n",
-            count, highest, matched);
+    fprintf(stderr, "[ios] entity inventory: count=%d highest=%d matching=%d gun=%d view=%d\n",
+            count, highest, matched, client_gun, client_has_view);
 }
 
 // L'interface peut exister avant que les entités du niveau soient enregistrées.
@@ -194,9 +198,9 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     }
     uint32_t method = R32(R32(engine_client) + 52 * 4); // GetLevelName, Portal 2 Linux ABI
     uint32_t level = rt_invoke(c, method, &engine_client, 1);
-    if (!plausible(level)) return;
+    if (!plausible(level)) { last_level[0] = 0; return; }
     uint32_t length = rt_string_length(c, level);
-    if (!length || length >= sizeof(last_level)) return;
+    if (!length || length >= sizeof(last_level)) { last_level[0] = 0; return; }
     char current[sizeof(last_level)];
     memcpy(current, GPTR(level), length);
     current[length] = 0;
@@ -205,6 +209,8 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
         return;
     }
     snprintf(last_level, sizeof(last_level), "%s", current);
+    trial = (P2ViewTrial){0};
+    client_gun = client_has_view = 0;
     entity_inventory_retry_until = now + 15000;
     next_entity_inventory_query = now;
     uint32_t draw = find_convar(c, "r_drawviewmodel");
@@ -212,9 +218,6 @@ static void poll_level_diagnostics(CPU *c, uint64_t now) {
     fprintf(stderr, "[ios] level changed: %s | r_drawviewmodel=%s | viewmodel_fov=%s\n",
             current, draw ? convar_string(draw) : "<missing>",
             fov ? convar_string(fov) : "<missing>");
-    // Read-only client entity inventory after each map transition.
-    run_console_command(c, "cl_find_ent viewmodel");
-    run_console_command(c, "cl_find_ent portalgun");
     poll_entity_inventory_retry(c, now);
 }
 static int set_convar(CPU *c, uint32_t convar, const char *value) {
@@ -330,7 +333,7 @@ void rt_ios_game_state_poll(void) {
     next_query = now + 100;
     CPU *c = rt_foreign_thread_attach();   // thread invité courant : son CPU
     if (!c) return;
-    poll_level_diagnostics(c, now);
+    if (!strcmp(rt_ios_current_game()->name, "portal2")) poll_level_diagnostics(c, now);
     if (!engine_vgui) {
         if (now < next_lookup) return;
         next_lookup = now + 1000;   // engine.so pas encore initialisé : réessayer
@@ -351,7 +354,22 @@ void rt_ios_game_state_poll(void) {
     // menus en mode manette, curseur caché et souris ignorée. Un vrai
     // déplacement de souris le ramène en mode souris (runtime/sdl_input.c).
     if (visible && !ui_visible) rt_input_nudge_mouse();
+    if (!visible && ui_visible && p2_trial_map(last_level)) {
+        // Also resample after reloading a save on the same map.
+        trial = (P2ViewTrial){.next = now + 1500};
+        client_gun = client_has_view = 0;
+        next_entity_inventory_query = now;
+        entity_inventory_retry_until = now + 15000;
+    }
     ui_visible = visible;
+    if (p2_trial_map(last_level)) {
+        int attempted = trial.attempted;
+        p2_poll_view(&trial, c, now, last_level, visible, client_gun, client_has_view);
+        if (!attempted && trial.attempted) {
+            next_entity_inventory_query = now + 500;
+            entity_inventory_retry_until = now + 4000;
+        }
+    }
     if (linear_wanted || saved_response[0]) update_move_response(c);
     autoexec(c);
 }
