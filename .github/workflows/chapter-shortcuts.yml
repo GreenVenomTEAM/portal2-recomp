@@ -1,0 +1,20 @@
+name: Portal 2 chapter shortcuts
+on:
+  push:
+    branches: [chapter-shortcuts-67]
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir Chapter-6 Chapter-7
+          printf '+map\nsp_a3_00\n' > Chapter-6/launch.args
+          printf '+map\nsp_a3_speed_ramp\n' > Chapter-7/launch.args
+          zip Portal2-Chapters.zip Chapter-*/launch.args
+          unzip -t Portal2-Chapters.zip
+      - env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          test "$(gh api repos/GreenVenomTEAM/- --jq .private)" = true
+          gh release create portal2-chapters-6-7 Portal2-Chapters.zip -R GreenVenomTEAM/- --latest=false -t 'Portal 2 iOS — главы 6 и 7' -n 'Скопируй launch.args из Chapter-6 или Chapter-7 в папку Portal 2 рядом с game, linux и prep. Сохрани копию прежнего файла.'
